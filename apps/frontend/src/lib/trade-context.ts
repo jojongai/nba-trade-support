@@ -237,7 +237,12 @@ export function buildTradeContextForLLM(
 
   const tradeValueDelta = receiving.reduce((s, p) => s + (tradeValueMap.get(parseInt(p.id, 10)) ?? 0), 0) -
     tradingAway.reduce((s, p) => s + (tradeValueMap.get(parseInt(p.id, 10)) ?? 0), 0);
-  const fairnessScore = Math.max(0, Math.min(100, 100 - Math.abs(tradeValueDelta) * 2));
+  // Scale by the spread of player values: a gap of one standard deviation costs 25 points.
+  const allValues = [...tradeValueMap.values()];
+  const meanV = allValues.reduce((a, b) => a + b, 0) / Math.max(1, allValues.length);
+  const sdV =
+    Math.sqrt(allValues.reduce((s, v) => s + (v - meanV) ** 2, 0) / Math.max(1, allValues.length)) || 1;
+  const fairnessScore = Math.max(0, Math.min(100, 100 - (Math.abs(tradeValueDelta) / sdV) * 25));
 
   const flags: string[] = [];
   if (fairnessScore < 60) flags.push("Low fairness score");

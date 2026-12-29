@@ -60,9 +60,9 @@ def replacement_level_value(pool_values: list[float], total_slots: int) -> float
     """
     if not pool_values:
         return 0.0
-    asc = sorted(pool_values)
-    idx = min(total_slots, len(asc)) - 1
-    return float(asc[max(0, idx)])
+    desc = sorted(pool_values, reverse=True)
+    idx = min(total_slots, len(desc)) - 1
+    return float(desc[max(0, idx)])
 
 
 def primary_position(eligible_positions: tuple[str, ...], api_position: str | None) -> str:
@@ -216,10 +216,9 @@ def compare_user_to_synthetic_league(
     }
 
 
-def _near_replacement(value: float, repl: float, pct: float = 0.05) -> bool:
-    if repl <= 0:
-        return True
-    return abs(value - repl) / repl <= pct
+def _near_replacement(value: float, repl: float, tolerance: float) -> bool:
+    """Within ``tolerance`` value units of replacement (absolute: values are z-scores and can be <= 0)."""
+    return value <= repl + tolerance
 
 
 def identify_flags_and_actions(
@@ -245,7 +244,13 @@ def identify_flags_and_actions(
     weakest_pos = min(STANDARD_POSITIONS, key=lambda x: pos_vals[x])
     surplus_pos = max(STANDARD_POSITIONS, key=lambda x: pos_vals[x])
 
-    # Near-replacement bench players
+    # Near-replacement bench players: within a tenth of a standard deviation of pool value.
+    if draft_pool_values:
+        _m = sum(draft_pool_values) / len(draft_pool_values)
+        _sd = (sum((v - _m) ** 2 for v in draft_pool_values) / len(draft_pool_values)) ** 0.5
+    else:
+        _sd = 0.0
+    near_tol = 0.1 * (_sd or 1.0)
     bench_near: list[str] = []
     for slot_label, pid in roster_slots:
         if not pid or pid not in players_by_id:
@@ -253,12 +258,12 @@ def identify_flags_and_actions(
         if (slot_label or "").upper() not in BENCH_SLOT_LABELS:
             continue
         pl = players_by_id[pid]
-        if _near_replacement(float(pl.value), repl):
+        if _near_replacement(float(pl.value), repl, near_tol):
             bench_near.append(pl.name)
 
     if len(bench_near) >= 2:
         flags.append(
-            f"{len(bench_near)} bench players are within ~5% of replacement value "
+            f"{len(bench_near)} bench players are at or near replacement level "
             f"({', '.join(bench_near[:4])}{'…' if len(bench_near) > 4 else ''})."
         )
         actions.append(
@@ -385,8 +390,6 @@ def run_team_analysis(
             for p in roster_players
         ]
         repl = float(profile.get("replacement_level_value") or 0)
-        if repl <= 0:
-            repl = 0.01
         if rows:
             trade_targets = build_trade_targets_bundle(
                 comparison,

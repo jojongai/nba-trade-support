@@ -8,7 +8,8 @@ import type { DraftPlayerPayload } from "@/lib/draft-sim";
 const STORAGE_KEY = "nba-trade-support/draft-sim-result";
 
 /** Bump when cached `benchmarks` shape changes (e.g. category sorted_values). */
-const CACHE_VERSION = 3;
+// v4: snake-order minimums, per-game projections over a common season.
+const CACHE_VERSION = 4;
 
 /** True when benchmarks include per-team category samples (required for team analysis). */
 export function benchmarksHaveCategoryDistributions(

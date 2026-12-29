@@ -6,29 +6,9 @@ import { getLeagueSettings } from "@/lib/league-settings";
 import { buildTradeContextForLLM, type RosterSlotInput } from "@/lib/trade-context";
 import type { LLMTradeResponse } from "@/lib/llm-response";
 import { TradeAnalysisLLM } from "@/components/TradeAnalysisLLM";
-import {
-  RadarChart,
-  Radar,
-  PolarGrid,
-  PolarAngleAxis,
-  PolarRadiusAxis,
-  ResponsiveContainer,
-  BarChart,
-  Bar,
-  XAxis,
-  YAxis,
-  CartesianGrid,
-  Tooltip,
-  Legend,
-} from "recharts";
-import {
-  TrendingUp,
-  TrendingDown,
-  Minus,
-  Crosshair,
-  X,
-} from "lucide-react";
-import { useState, useEffect } from "react";
+import { Delta, Modal, cx } from "@/components/ui";
+import { X } from "lucide-react";
+import { useState, type ReactNode } from "react";
 
 interface TradeEvaluationProps {
   tradingAway: FantasyPlayer[];
@@ -38,18 +18,17 @@ interface TradeEvaluationProps {
   llmResponse?: LLMTradeResponse | null;
   llmLoading?: boolean;
   llmError?: string | null;
+  onRetry?: () => void;
 }
+
+type CountingKey = "PTS" | "REB" | "AST" | "STL" | "BLK" | "FG3M" | "TOV";
 
 function getRankingRow(rankings: RankingRow[], playerId: string): RankingRow | undefined {
   const pid = parseInt(playerId, 10);
   return rankings.find((r) => r.player_id === pid);
 }
 
-function sumStatFromRankings(
-  players: FantasyPlayer[],
-  rankings: RankingRow[],
-  statKey: keyof Pick<RankingRow, "PTS" | "REB" | "AST" | "STL" | "BLK" | "FG3M" | "TOV">
-): number {
+function sumStatFromRankings(players: FantasyPlayer[], rankings: RankingRow[], statKey: CountingKey): number {
   return players.reduce((acc, p) => {
     const r = getRankingRow(rankings, p.id);
     const gp = r?.GP ?? 1;
@@ -58,29 +37,30 @@ function sumStatFromRankings(
   }, 0);
 }
 
-/** Round category delta for charts (nearest 0.01). */
-function roundCategoryDelta(n: number): number {
-  return Math.round(n * 100) / 100;
+/** Combined shooting % for a group: per-game makes / per-game attempts (volume-weighted). */
+function avgPctFromRankings(players: FantasyPlayer[], rankings: RankingRow[], statKey: "FG_PCT" | "FT_PCT"): number {
+  const [madeKey, attKey] = statKey === "FG_PCT" ? (["FGM", "FGA"] as const) : (["FTM", "FTA"] as const);
+  let made = 0;
+  let att = 0;
+  for (const p of players) {
+    const r = getRankingRow(rankings, p.id);
+    const gp = r?.GP ?? 0;
+    if (!r || gp <= 0) continue;
+    made += (r[madeKey] ?? 0) / gp;
+    att += (r[attKey] ?? 0) / gp;
+  }
+  return att > 0 ? made / att : 0;
 }
 
-function avgPctFromRankings(
-  players: FantasyPlayer[],
-  rankings: RankingRow[],
-  statKey: "FG_PCT" | "FT_PCT"
-): number {
-  if (players.length === 0) return 0;
-  const sum = players.reduce((acc, p) => {
-    const r = getRankingRow(rankings, p.id);
-    const val = r?.[statKey];
-    return acc + (typeof val === "number" && !Number.isNaN(val) ? val : 0);
-  }, 0);
-  const count = players.filter((p) => {
-    const r = getRankingRow(rankings, p.id);
-    const val = r?.[statKey];
-    return typeof val === "number" && !Number.isNaN(val);
-  }).length;
-  return count > 0 ? sum / count : 0;
-}
+type CategoryRow = {
+  key: string;
+  label: string;
+  plain: string;
+  give: number;
+  get: number;
+  pct?: boolean;
+  invert?: boolean;
+};
 
 export function TradeEvaluation({
   tradingAway,
@@ -90,17 +70,9 @@ export function TradeEvaluation({
   llmResponse = null,
   llmLoading = false,
   llmError = null,
+  onRetry,
 }: TradeEvaluationProps) {
   const [statsPlayerId, setStatsPlayerId] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!statsPlayerId) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setStatsPlayerId(null);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [statsPlayerId]);
 
   const leagueSettings = getLeagueSettings();
   const tradeContext = buildTradeContextForLLM(tradingAway, receiving, rankings, {
@@ -115,279 +87,233 @@ export function TradeEvaluation({
     return null;
   }
 
-  const awayPpg = sumStatFromRankings(tradingAway, rankings, "PTS");
-  const awayRpg = sumStatFromRankings(tradingAway, rankings, "REB");
-  const awayApg = sumStatFromRankings(tradingAway, rankings, "AST");
-  const awaySpg = sumStatFromRankings(tradingAway, rankings, "STL");
-  const awayBpg = sumStatFromRankings(tradingAway, rankings, "BLK");
-  const awayFg3m = sumStatFromRankings(tradingAway, rankings, "FG3M");
-  const awayTov = sumStatFromRankings(tradingAway, rankings, "TOV");
-  const awayFgPct = avgPctFromRankings(tradingAway, rankings, "FG_PCT");
-  const awayFtPct = avgPctFromRankings(tradingAway, rankings, "FT_PCT");
+  const cat = (key: CountingKey) => ({
+    give: sumStatFromRankings(tradingAway, rankings, key),
+    get: sumStatFromRankings(receiving, rankings, key),
+  });
 
-  const recvPpg = sumStatFromRankings(receiving, rankings, "PTS");
-  const recvRpg = sumStatFromRankings(receiving, rankings, "REB");
-  const recvApg = sumStatFromRankings(receiving, rankings, "AST");
-  const recvSpg = sumStatFromRankings(receiving, rankings, "STL");
-  const recvBpg = sumStatFromRankings(receiving, rankings, "BLK");
-  const recvFg3m = sumStatFromRankings(receiving, rankings, "FG3M");
-  const recvTov = sumStatFromRankings(receiving, rankings, "TOV");
-  const recvFgPct = avgPctFromRankings(receiving, rankings, "FG_PCT");
-  const recvFtPct = avgPctFromRankings(receiving, rankings, "FT_PCT");
-
-  const deltas = {
-    ppg: recvPpg - awayPpg,
-    rpg: recvRpg - awayRpg,
-    apg: recvApg - awayApg,
-    spg: recvSpg - awaySpg,
-    bpg: recvBpg - awayBpg,
-    fg3m: recvFg3m - awayFg3m,
-    tov: recvTov - awayTov,
-    fg_pct: recvFgPct - awayFgPct,
-    ft_pct: recvFtPct - awayFtPct,
-  };
+  const rows: CategoryRow[] = [
+    { key: "pts", label: "PTS", plain: "Points per game", ...cat("PTS") },
+    { key: "reb", label: "REB", plain: "Rebounds per game", ...cat("REB") },
+    { key: "ast", label: "AST", plain: "Assists per game", ...cat("AST") },
+    { key: "3pm", label: "3PM", plain: "Threes made per game", ...cat("FG3M") },
+    { key: "stl", label: "STL", plain: "Steals per game", ...cat("STL") },
+    { key: "blk", label: "BLK", plain: "Blocks per game", ...cat("BLK") },
+    { key: "tov", label: "TOV", plain: "Turnovers per game (lower is better)", invert: true, ...cat("TOV") },
+    {
+      key: "fg",
+      label: "FG%",
+      plain: "Combined field goal % (makes ÷ attempts per game)",
+      pct: true,
+      give: avgPctFromRankings(tradingAway, rankings, "FG_PCT"),
+      get: avgPctFromRankings(receiving, rankings, "FG_PCT"),
+    },
+    {
+      key: "ft",
+      label: "FT%",
+      plain: "Combined free throw % (makes ÷ attempts per game)",
+      pct: true,
+      give: avgPctFromRankings(tradingAway, rankings, "FT_PCT"),
+      get: avgPctFromRankings(receiving, rankings, "FT_PCT"),
+    },
+  ];
 
   const awayValue = tradingAway.reduce((s, p) => s + (p.tradeValue ?? 0), 0);
   const recvValue = receiving.reduce((s, p) => s + (p.tradeValue ?? 0), 0);
-
-  const hasAnyStats =
-    awayPpg > 0 || awayRpg > 0 || awayApg > 0 ||
-    recvPpg > 0 || recvRpg > 0 || recvApg > 0;
-
-  const radarData = [
-    { category: "Points", before: awayPpg, after: recvPpg },
-    { category: "Rebounds", before: awayRpg, after: recvRpg },
-    { category: "Assists", before: awayApg, after: recvApg },
-    { category: "Value", before: awayValue, after: recvValue },
-  ];
-
-  /** FG%/FT%: percentage points (×100) so bars match Trade Summary; others: per-game Δ */
-  const barData = [
-    { name: "FG%", change: roundCategoryDelta(deltas.fg_pct * 100), format: "pct" as const },
-    { name: "FT%", change: roundCategoryDelta(deltas.ft_pct * 100), format: "pct" as const },
-    { name: "PPG", change: roundCategoryDelta(deltas.ppg), format: "num" as const },
-    { name: "3PM", change: roundCategoryDelta(deltas.fg3m), format: "num" as const },
-    { name: "RPG", change: roundCategoryDelta(deltas.rpg), format: "num" as const },
-    { name: "APG", change: roundCategoryDelta(deltas.apg), format: "num" as const },
-    { name: "SPG", change: roundCategoryDelta(deltas.spg), format: "num" as const },
-    { name: "BPG", change: roundCategoryDelta(deltas.bpg), format: "num" as const },
-    { name: "TOV", change: roundCategoryDelta(deltas.tov), format: "num" as const },
-  ];
-
-  const getChangeIndicator = (value: number) => {
-    if (value > 0) return <TrendingUp className="w-4 h-4 text-green-400" />;
-    if (value < 0) return <TrendingDown className="w-4 h-4 text-red-400" />;
-    return <Minus className="w-4 h-4 text-gray-400" />;
-  };
-
-  const getChangeColor = (value: number) => {
-    if (value > 0) return "text-green-400";
-    if (value < 0) return "text-red-400";
-    return "text-gray-400";
-  };
-
   const tradeValueDelta = recvValue - awayValue;
+  const ppgDelta = rows[0].get - rows[0].give;
+  const apgDelta = rows[2].get - rows[2].give;
+
+  const wins = rows.filter((r) => {
+    const d = r.get - r.give;
+    return r.invert ? d < -1e-9 : d > 1e-9;
+  }).length;
+  const losses = rows.filter((r) => {
+    const d = r.get - r.give;
+    return r.invert ? d > 1e-9 : d < -1e-9;
+  }).length;
 
   return (
-    <div className="mt-8 space-y-6">
-      <TradeAnalysisLLM
-        tradingAway={tradingAway}
-        receiving={receiving}
-        valueDelta={tradeValueDelta}
-        ppgDelta={deltas.ppg}
-        apgDelta={deltas.apg}
-        llmResponse={llmResponse}
-        llmLoading={llmLoading}
-        llmError={llmError}
-      />
-
-      <div className="bg-gray-800/50 rounded-lg p-6 border border-gray-700 overflow-visible">
-        <h2 className="text-xl font-bold text-white mb-6">Trade Summary</h2>
-
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-9 gap-3 overflow-visible">
-          {[
-            { key: "fg_pct", label: "FG%", plain: "Field goal percentage", value: deltas.fg_pct, pct: true },
-            { key: "ft_pct", label: "FT%", plain: "Free throw percentage", value: deltas.ft_pct, pct: true },
-            { key: "ppg", label: "PPG", plain: "Points per game", value: deltas.ppg },
-            { key: "fg3m", label: "3PM", plain: "Three-pointers made per game", value: deltas.fg3m },
-            { key: "rpg", label: "RPG", plain: "Rebounds per game", value: deltas.rpg },
-            { key: "apg", label: "APG", plain: "Assists per game", value: deltas.apg },
-            { key: "spg", label: "SPG", plain: "Steals per game", value: deltas.spg },
-            { key: "bpg", label: "BPG", plain: "Blocks per game", value: deltas.bpg },
-            { key: "tov", label: "TOV", plain: "Turnovers per game", value: deltas.tov, inverted: true },
-          ].map(({ key, label, plain, value, inverted, pct }) => {
-            const rounded = pct ? roundCategoryDelta(value * 100) : roundCategoryDelta(value);
-            const displayVal = rounded.toFixed(2);
-            const colorVal = inverted ? -value : value;
-            return (
-              <div
-                key={key}
-                className="group relative overflow-visible bg-gray-900/50 rounded-lg p-3 border border-gray-700"
-              >
-                <span
-                  className="pointer-events-none absolute z-30 left-1/2 -translate-x-1/2 bottom-[calc(100%+6px)] w-max max-w-[min(100vw-2rem,14rem)] rounded-md bg-gray-800 px-2.5 py-1.5 text-center text-xs leading-snug text-gray-100 shadow-lg ring-1 ring-gray-600 opacity-0 transition-opacity duration-150 group-hover:opacity-100"
-                  role="tooltip"
-                >
-                  {plain}
-                </span>
-                <div className="text-xs text-gray-400 mb-1">{label} Δ</div>
-                <div className={`text-lg font-bold flex items-center gap-1.5 ${getChangeColor(colorVal)}`}>
-                  {getChangeIndicator(colorVal)}
-                  {rounded > 0 ? "+" : ""}
-                  {pct ? `${displayVal}%` : displayVal}
-                </div>
-              </div>
-            );
-          })}
-        </div>
+    <div className="mt-10">
+      <div className="mb-4 flex items-baseline justify-between border-b border-line pb-3">
+        <h2 className="text-[15px] font-semibold text-ink">Evaluation</h2>
+        <span className="text-xs text-ink-faint">
+          {tradingAway.length}-for-{receiving.length} · per-game production
+        </span>
       </div>
 
-      {hasAnyStats && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <div className="bg-gray-800/50 rounded-lg p-6 border border-gray-700">
-            <h3 className="text-lg font-semibold text-white mb-4">Before vs After Comparison</h3>
-            <ResponsiveContainer width="100%" height={300}>
-              <RadarChart data={radarData}>
-                <PolarGrid stroke="#374151" />
-                <PolarAngleAxis dataKey="category" tick={{ fill: "#9CA3AF", fontSize: 12 }} />
-                <PolarRadiusAxis tick={{ fill: "#9CA3AF", fontSize: 10 }} />
-                <Radar name="Trading Away" dataKey="before" stroke="#EF4444" fill="#EF4444" fillOpacity={0.3} />
-                <Radar name="Receiving" dataKey="after" stroke="#10B981" fill="#10B981" fillOpacity={0.3} />
-                <Legend wrapperStyle={{ color: "#fff" }} />
-              </RadarChart>
-            </ResponsiveContainer>
+      <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[1.35fr_1fr]">
+        <TradeAnalysisLLM
+          tradingAway={tradingAway}
+          receiving={receiving}
+          valueDelta={tradeValueDelta}
+          ppgDelta={ppgDelta}
+          apgDelta={apgDelta}
+          llmResponse={llmResponse}
+          llmLoading={llmLoading}
+          llmError={llmError}
+          onRetry={onRetry}
+        />
+
+        <section className="panel overflow-hidden">
+          <div className="grid grid-cols-3 divide-x divide-line border-b border-line">
+            <Stat label="Value" value={<Delta value={tradeValueDelta} digits={2} />} />
+            <Stat
+              label="Categories won"
+              value={
+                <span className="num text-ink">
+                  {wins}
+                  <span className="text-ink-ghost">–{losses}</span>
+                </span>
+              }
+            />
+            <Stat label="Points / game" value={<Delta value={ppgDelta} digits={1} />} />
           </div>
 
-          <div className="bg-gray-800/50 rounded-lg p-6 border border-gray-700">
-            <h3 className="text-lg font-semibold text-white mb-4">Category Changes</h3>
-            <ResponsiveContainer width="100%" height={300}>
-              <BarChart data={barData}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#374151" />
-                <XAxis dataKey="name" tick={{ fill: "#9CA3AF" }} />
-                <YAxis tick={{ fill: "#9CA3AF" }} />
-                <Tooltip
-                  formatter={(value, _label, item) => {
-                    const raw = Array.isArray(value) ? value[0] : value;
-                    const v = typeof raw === "number" ? raw : Number(raw);
-                    if (raw == null || Number.isNaN(v)) return ["—", "Δ"];
-                    const payload = item?.payload as { format?: string } | undefined;
-                    const isPct = payload?.format === "pct";
-                    return isPct ? [`${v.toFixed(2)}%`, "Δ"] : [v.toFixed(2), "Δ"];
-                  }}
-                  contentStyle={{
-                    backgroundColor: "#1F2937",
-                    border: "1px solid #374151",
-                    borderRadius: "8px",
-                  }}
-                  labelStyle={{ color: "#fff" }}
-                />
-                <Bar dataKey="change" fill="#F97316" />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
-        </div>
-      )}
+          <table className="w-full text-[13px]">
+            <thead>
+              <tr>
+                <th className="label py-2 pl-4 text-left">Cat</th>
+                <th className="label py-2 text-right">Give</th>
+                <th className="label py-2 text-right">Get</th>
+                <th className="label py-2 pr-3 text-right">Net</th>
+                <th className="label w-[34%] py-2 pr-4">
+                  <span className="sr-only">Change</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => {
+                const d = r.get - r.give;
+                const scale = Math.max(Math.abs(r.give), Math.abs(r.get), 1e-9);
+                const rel = Math.min(1, Math.abs(d) / scale);
+                const good = r.invert ? d < 0 : d > 0;
+                const fmt = (n: number) => (r.pct ? (n * 100).toFixed(1) : n.toFixed(1));
+                return (
+                  <tr key={r.key} className="border-t border-line" title={r.plain}>
+                    <td className="py-2 pl-4 font-medium text-ink-muted">{r.label}</td>
+                    <td className="num py-2 text-right text-ink-faint">{fmt(r.give)}</td>
+                    <td className="num py-2 text-right text-ink-faint">{fmt(r.get)}</td>
+                    <td className="py-2 pr-3 text-right">
+                      <Delta value={r.pct ? d * 100 : d} digits={1} invert={r.invert} />
+                    </td>
+                    <td className="py-2 pr-4">
+                      <div className="relative h-1.5">
+                        <span className="absolute left-1/2 top-[-3px] h-3 w-px bg-line-strong" aria-hidden />
+                        {Math.abs(d) > 1e-9 && (
+                          <span
+                            className={cx(
+                              "absolute top-0 h-full",
+                              good ? "bg-win/80" : "bg-loss/80",
+                              d > 0 ? "left-1/2 rounded-r-sm" : "right-1/2 rounded-l-sm"
+                            )}
+                            style={{ width: `${Math.max(2, rel * 50)}%` }}
+                          />
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+          <p className="border-t border-line px-4 py-2 text-2xs text-ink-ghost">
+            Counting stats are summed per game. Percentages combine makes and attempts. Bars show the change relative to the larger side.
+          </p>
+        </section>
+      </div>
 
       {otherTargets.length > 0 && (
-        <div className="bg-gray-800/50 rounded-lg border border-gray-700 px-3 py-2.5 overflow-x-auto">
-          <div className="flex items-stretch gap-3 min-w-0">
-            <div className="flex items-center gap-2 shrink-0 pr-2 border-r border-gray-700">
-              <div className="w-7 h-7 bg-slate-600 rounded-lg flex items-center justify-center">
-                <Crosshair className="w-3.5 h-3.5 text-white" />
-              </div>
-              <div className="min-w-0 max-w-[140px] sm:max-w-[11rem]">
-                <h3 className="text-sm font-semibold text-white leading-tight whitespace-nowrap truncate">
-                  Other players to target
-                </h3>
-                <p className="text-[11px] text-gray-500 leading-tight whitespace-nowrap">Tap for stats</p>
-              </div>
-            </div>
-            <div className="grid grid-cols-4 gap-2 flex-1 min-w-[280px]">
-              {otherTargets.map((p) => (
-                <button
-                  key={p.player_id}
-                  type="button"
-                  onClick={() => setStatsPlayerId(p.player_id)}
-                  className="min-w-0 rounded-lg bg-gray-900/60 border border-gray-600 hover:border-orange-500/60 hover:bg-gray-800/80 px-1.5 py-1.5 text-left transition-colors focus:outline-none focus:ring-2 focus:ring-orange-500"
-                >
-                  <div className="text-[11px] text-white truncate font-medium leading-tight">{p.name}</div>
-                  <div className="text-[10px] text-gray-500 truncate">{p.team ?? "—"}</div>
-                  <div className="text-[10px] text-gray-400 tabular-nums mt-0.5 truncate">
-                    #{p.rank ?? "—"} · {p.trade_value_score.toFixed(2)}
-                  </div>
-                </button>
-              ))}
-            </div>
+        <section className="mt-4">
+          <div className="mb-2 flex items-baseline gap-2">
+            <h3 className="text-[13px] font-medium text-ink">Similar-value alternatives</h3>
+            <span className="text-xs text-ink-faint">Players near the same value you could ask for instead</span>
           </div>
-        </div>
+          <div className="grid grid-cols-2 gap-px overflow-hidden rounded-md border border-line bg-line sm:grid-cols-4">
+            {otherTargets.map((p) => (
+              <button
+                key={p.player_id}
+                type="button"
+                onClick={() => setStatsPlayerId(p.player_id)}
+                className="min-w-0 bg-surface px-3 py-2.5 text-left transition-colors hover:bg-raised"
+              >
+                <div className="truncate text-[13px] text-ink">{p.name}</div>
+                <div className="mt-0.5 flex items-center justify-between gap-2 text-xs text-ink-faint">
+                  <span className="truncate">
+                    {p.team ?? "—"}
+                    <span className="num ml-1.5 text-ink-ghost">#{p.rank ?? "—"}</span>
+                  </span>
+                  <span className="num text-ink-muted">{p.trade_value_score.toFixed(2)}</span>
+                </div>
+              </button>
+            ))}
+          </div>
+        </section>
       )}
 
-      {statsRow && (
-        <div
-          className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/70"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="target-player-stats-title"
-          onClick={() => setStatsPlayerId(null)}
-        >
-          <div
-            className="w-full max-w-md rounded-xl border border-gray-600 bg-gray-900 shadow-xl max-h-[90vh] overflow-y-auto"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-start justify-between gap-3 p-4 border-b border-gray-700">
+      <Modal open={Boolean(statsRow)} onClose={() => setStatsPlayerId(null)} labelledBy="target-player-stats-title" width="max-w-sm">
+        {statsRow && (
+          <>
+            <div className="flex items-start justify-between gap-3 border-b border-line px-4 py-3">
               <div className="min-w-0">
-                <h3 id="target-player-stats-title" className="text-lg font-semibold text-white truncate">
+                <h3 id="target-player-stats-title" className="truncate text-[15px] font-semibold text-ink">
                   {statsRow.full_name}
                 </h3>
-                <p className="text-sm text-gray-400">
+                <p className="mt-0.5 text-xs text-ink-faint">
                   {[statsRow.team_abbreviation, statsRow.position].filter(Boolean).join(" · ") || "—"}
-                  {statsRow.rank != null && ` · Rank #${statsRow.rank}`}
+                  {statsRow.rank != null && <span className="num ml-1.5">#{statsRow.rank}</span>}
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setStatsPlayerId(null)}
-                className="shrink-0 p-1.5 rounded-lg text-gray-400 hover:text-white hover:bg-gray-800 focus:outline-none focus:ring-2 focus:ring-orange-500"
+                className="shrink-0 rounded p-1 text-ink-faint hover:bg-white/[0.06] hover:text-ink"
                 aria-label="Close"
               >
-                <X className="w-5 h-5" />
+                <X className="h-4 w-4" />
               </button>
             </div>
-            <div className="p-4 space-y-3 text-sm">
-              {(() => {
-                const gp = statsRow.GP || 1;
-                const pg = (v: number | undefined) =>
-                  v != null && gp > 0 ? (v / gp).toFixed(1) : "—";
-                const pct = (v: number | undefined) =>
-                  v != null && !Number.isNaN(v) ? `${(v * 100).toFixed(1)}%` : "—";
-                const rows: [string, string][] = [
-                  ["GP", statsRow.GP != null ? String(statsRow.GP) : "—"],
-                  ["MPG", statsRow.MPG != null ? statsRow.MPG.toFixed(1) : "—"],
-                  ["FG%", pct(statsRow.FG_PCT)],
-                  ["FT%", pct(statsRow.FT_PCT)],
-                  ["3PM", pg(statsRow.FG3M)],
-                  ["PPG", pg(statsRow.PTS)],
-                  ["RPG", pg(statsRow.REB)],
-                  ["APG", pg(statsRow.AST)],
-                  ["SPG", pg(statsRow.STL)],
-                  ["BPG", pg(statsRow.BLK)],
-                  ["TOV", pg(statsRow.TOV)],
-                ];
-                return (
-                  <div className="space-y-2">
-                    {rows.map(([label, val]) => (
-                      <div key={label} className="flex justify-between gap-4 border-b border-gray-800/80 pb-2 last:border-0">
-                        <span className="text-gray-500">{label}</span>
-                        <span className="text-white tabular-nums">{val}</span>
-                      </div>
-                    ))}
-                  </div>
-                );
-              })()}
-            </div>
-          </div>
-        </div>
-      )}
+            {(() => {
+              const gp = statsRow.GP || 1;
+              const pg = (v: number | undefined) => (v != null && gp > 0 ? (v / gp).toFixed(1) : "—");
+              const pct = (v: number | undefined) => (v != null && !Number.isNaN(v) ? `${(v * 100).toFixed(1)}` : "—");
+              const cells: [string, string][] = [
+                ["GP", statsRow.GP != null ? String(statsRow.GP) : "—"],
+                ["MPG", statsRow.MPG != null ? statsRow.MPG.toFixed(1) : "—"],
+                ["FG%", pct(statsRow.FG_PCT)],
+                ["FT%", pct(statsRow.FT_PCT)],
+                ["PTS", pg(statsRow.PTS)],
+                ["REB", pg(statsRow.REB)],
+                ["AST", pg(statsRow.AST)],
+                ["3PM", pg(statsRow.FG3M)],
+                ["STL", pg(statsRow.STL)],
+                ["BLK", pg(statsRow.BLK)],
+                ["TOV", pg(statsRow.TOV)],
+              ];
+              return (
+                <dl className="grid grid-cols-4 gap-px bg-line">
+                  {cells.map(([label, val]) => (
+                    <div key={label} className="bg-surface px-3 py-2.5">
+                      <dt className="label">{label}</dt>
+                      <dd className="num mt-1 text-[14px] text-ink">{val}</dd>
+                    </div>
+                  ))}
+                  <div className="bg-surface" />
+                </dl>
+              );
+            })()}
+          </>
+        )}
+      </Modal>
+    </div>
+  );
+}
+
+function Stat({ label, value }: { label: string; value: ReactNode }) {
+  return (
+    <div className="px-4 py-3">
+      <div className="label">{label}</div>
+      <div className="mt-1 text-[18px] font-medium leading-tight">{value}</div>
     </div>
   );
 }

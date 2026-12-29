@@ -1,15 +1,19 @@
 "use client";
 
-import { ChevronUp, ChevronDown } from "lucide-react";
+import { Minus, Plus } from "lucide-react";
+import { cx } from "@/components/ui";
 
 type ThemedNumberInputProps = {
   value: number | "";
   onChange: (value: number | "") => void;
   step?: number;
   min?: number;
+  max?: number;
   className?: string;
   /** Allow empty string (no default to 0 on change) */
   allowEmpty?: boolean;
+  id?: string;
+  ariaLabel?: string;
 };
 
 export function ThemedNumberInput({
@@ -17,8 +21,11 @@ export function ThemedNumberInput({
   onChange,
   step = 1,
   min = undefined,
+  max = undefined,
   className = "",
   allowEmpty = false,
+  id,
+  ariaLabel,
 }: ThemedNumberInputProps) {
   const num = typeof value === "number" ? value : (min ?? 0);
   const isEmpty = value === "";
@@ -28,20 +35,41 @@ export function ThemedNumberInput({
       onChange(min ?? 0);
       return;
     }
-    const next = num + delta;
-    const clamped = min != null && next < min ? min : next;
-    const rounded = step >= 1 ? Math.round(clamped) : Number((clamped).toFixed(2));
+    let next = num + delta;
+    if (min != null && next < min) next = min;
+    if (max != null && next > max) next = max;
+    const rounded = step >= 1 ? Math.round(next) : Number(next.toFixed(2));
     onChange(rounded);
   };
 
+  const stepBtn =
+    "flex w-7 shrink-0 items-center justify-center text-ink-faint transition-colors hover:bg-white/[0.05] hover:text-ink disabled:opacity-30 disabled:hover:bg-transparent";
+
   return (
     <div
-      className={`flex items-stretch rounded-lg border border-gray-600 bg-gray-800 focus-within:border-orange-500 focus-within:ring-1 focus-within:ring-orange-500/50 ${className}`}
+      className={cx(
+        "flex h-8 items-stretch overflow-hidden rounded border border-line bg-canvas transition-colors hover:border-line-strong focus-within:border-accent/70",
+        className
+      )}
     >
+      <button
+        type="button"
+        tabIndex={-1}
+        onClick={() => handleStep(-step)}
+        disabled={!isEmpty && min != null && num <= min}
+        className={cx(stepBtn, "border-r border-line")}
+        aria-label="Decrease"
+      >
+        <Minus className="h-3 w-3" />
+      </button>
       <input
+        id={id}
+        aria-label={ariaLabel}
         type="number"
+        inputMode="decimal"
         step={step}
         min={min}
+        max={max}
         value={isEmpty ? "" : value}
         onChange={(e) => {
           const raw = e.target.value;
@@ -52,26 +80,18 @@ export function ThemedNumberInput({
           const n = step >= 1 ? parseInt(raw, 10) : parseFloat(raw);
           if (!Number.isNaN(n)) onChange(n);
         }}
-        className="themed-number-input w-full min-w-0 bg-transparent px-4 py-2 text-white focus:outline-none"
+        className="themed-number-input num w-full min-w-0 bg-transparent px-1 text-center text-[13px] text-ink focus:outline-none"
       />
-      <div className="flex flex-col border-l border-gray-600">
-        <button
-          type="button"
-          onClick={() => handleStep(step)}
-          className="flex flex-1 items-center justify-center px-2 text-gray-400 hover:bg-gray-700 hover:text-orange-400 transition-colors rounded-tr-lg min-h-[20px]"
-          aria-label="Increment"
-        >
-          <ChevronUp className="w-4 h-4" />
-        </button>
-        <button
-          type="button"
-          onClick={() => handleStep(-step)}
-          className="flex flex-1 items-center justify-center px-2 text-gray-400 hover:bg-gray-700 hover:text-orange-400 transition-colors rounded-br-lg min-h-[20px]"
-          aria-label="Decrement"
-        >
-          <ChevronDown className="w-4 h-4" />
-        </button>
-      </div>
+      <button
+        type="button"
+        tabIndex={-1}
+        onClick={() => handleStep(step)}
+        disabled={!isEmpty && max != null && num >= max}
+        className={cx(stepBtn, "border-l border-line")}
+        aria-label="Increase"
+      >
+        <Plus className="h-3 w-3" />
+      </button>
     </div>
   );
 }

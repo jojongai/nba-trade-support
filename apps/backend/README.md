@@ -40,6 +40,7 @@ API docs: http://127.0.0.1:8000/docs
 
 - **Static data (teams, players):** Fetched from `nba_api.stats.static` and cached in `data/teams.json` and `data/players.json`. First request to `/teams` or `/players` will fetch and cache; later requests use the cache.
 - **Refresh:** `POST /data/refresh` refetches teams and players from the API and overwrites the cache.
+- **Keeping stats current:** `POST /data/refresh-season` fetches the current season (e.g. 2026-27) for all players in one request. Rankings use the current season automatically, falling back to the latest cached season. Run `POST /data/refresh-positions` after roster moves.
 - **Career stats cache:** `data/career_stats.json` holds career stats for all active players. Build it with `POST /data/refresh-careers` (runs ~500 requests once). After that, `GET /players/rankings` and `GET /players/{player_id}/career` read from the cache so the rankings page and the rest of the site don’t need to hit the API again. `GET /players/{id}/career` falls back to a live request if the player isn’t in the cache.
 
 ## Endpoints
@@ -53,4 +54,5 @@ API docs: http://127.0.0.1:8000/docs
 | GET | `/players/rankings` | Rankings (latest season per player, by PPG) from career cache; empty until cache is built |
 | GET | `/players/{player_id}/career` | Career stats for a player (from cache if available, else live) |
 | POST | `/data/refresh` | Refill teams/players cache from nba_api |
+| POST | `/data/refresh-season?season=2026-27` | Pull current-season totals for every player in one request and merge into the career cache (season defaults to the current one). Use this to keep rankings up to date. |
 | POST | `/data/refresh-careers` | Build career cache (~500 requests); then rankings and career use cache |

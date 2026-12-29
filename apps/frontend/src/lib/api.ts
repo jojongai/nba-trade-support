@@ -41,6 +41,8 @@ export type RankingRow = {
   team_abbreviation?: string;
   position?: string;
   rank: number;
+  /** Season the stats come from, e.g. "2026-27" (absent for players with no games). */
+  SEASON_ID?: string;
   GP?: number;
   MPG?: number;
   FG_PCT?: number;
@@ -59,6 +61,12 @@ export type RankingRow = {
   /** Same as Player Rankings “Value” column when set; computed client-side via `computeRankingValueScores`. */
   value?: number;
 };
+
+/** Season label for a rankings payload, e.g. "2026–27". */
+export function rankingsSeasonLabel(rows: RankingRow[]): string | null {
+  const id = rows.find((r) => r.SEASON_ID)?.SEASON_ID;
+  return id ? id.replace("-", "–") : null;
+}
 
 export async function fetchRankings(): Promise<RankingRow[]> {
   const res = await fetch(`${API_BASE}/players/rankings`);

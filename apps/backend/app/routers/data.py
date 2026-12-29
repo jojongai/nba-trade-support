@@ -30,8 +30,20 @@ def refresh_careers(delay_seconds: float = 0.5) -> dict:
         raise HTTPException(status_code=502, detail=f"Failed to build career cache: {e!s}") from e
 
 
+@router.post("/refresh-season")
+def refresh_season(season: str | None = None) -> dict:
+    """
+    Pull season totals for all players in one request and merge into data/career_stats.json.
+    Defaults to the current season (e.g. 2026-27). Rankings switch to it automatically.
+    """
+    try:
+        return nba_service.refresh_season_stats(season=season)
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Failed to refresh season stats: {e!s}") from e
+
+
 @router.post("/refresh-positions")
-def refresh_positions(season: str = "2024-25") -> dict:
+def refresh_positions(season: str | None = None) -> dict:
     """
     Build player position cache: fetch roster (with POSITION) for every team via CommonTeamRoster
     (30 requests), save to data/player_positions.json. Run once or periodically. After this,

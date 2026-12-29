@@ -241,29 +241,56 @@ def _all_minimums_met(teams: list[Team], requirements: dict[str, int]) -> bool:
     return all(t.deficit(pos, requirements) == 0 for t in teams for pos in requirements)
 
 
-def _pick_best_minimum_assignment(
+def _pick_for_team_minimum(
+    ti: int,
     teams: list[Team],
     pool: list[Player],
     requirements: dict[str, int],
     roster_size: int,
-) -> tuple[Player, int, str] | None:
-    """
-    Next assignment for the minimum-filling phase: highest-value player in the pool
-    that can still be placed without breaking feasibility (deterministic tie-breaks).
-    """
-    for player in sorted(pool, key=lambda p: (-p.value, p.player_id, p.name)):
-        for ti, team in enumerate(teams):
-            for pos in sorted(requirements.keys()):
-                if team.deficit(pos, requirements) <= 0:
-                    continue
-                if pos not in player.eligible_positions:
-                    continue
-                if would_assignment_break_feasibility(
-                    ti, player, pos, teams, pool, requirements, roster_size
-                ):
-                    continue
-                return (player, ti, pos)
+) -> tuple[Player, str] | None:
+    """Best available player that fills one of team ``ti``'s open minimums without breaking feasibility."""
+    team = teams[ti]
+    open_positions = [pos for pos in sorted(requirements) if team.deficit(pos, requirements) > 0]
+    if not open_positions:
+        return None
+    for player in pool:  # pool is kept sorted by value desc
+        for pos in open_positions:
+            if pos not in player.eligible_positions:
+                continue
+            if would_assignment_break_feasibility(ti, player, pos, teams, pool, requirements, roster_size):
+                continue
+            return (player, pos)
     return None
+
+
+def _phase_one_snake(
+    teams: list[Team],
+    pool: list[Player],
+    requirements: dict[str, int],
+    roster_size: int,
+) -> list[Player]:
+    """
+    Fill positional minimums in snake order, so every team gets a fair share of the top of the
+    pool (a value-greedy pass hands the best players to whichever team is listed first).
+    Returns the remaining pool.
+    """
+    n = len(teams)
+    round_num = 0
+    while not _all_minimums_met(teams, requirements) and pool:
+        order = range(n) if round_num % 2 == 0 else range(n - 1, -1, -1)
+        progressed = False
+        for ti in order:
+            choice = _pick_for_team_minimum(ti, teams, pool, requirements, roster_size)
+            if choice is None:
+                continue
+            player, pos = choice
+            assign_player_to_team(teams[ti], player, pos)
+            pool = [p for p in pool if p.player_id != player.player_id]
+            progressed = True
+        if not progressed:
+            break
+        round_num += 1
+    return pool
 
 
 def _phase_two_snake(
@@ -364,21 +391,12 @@ def simulate_draft(
     pool: list[Player] = list(sorted_players)
     teams = [Team(id=i) for i in range(num_teams)]
 
-    # Phase 1 — minimums
-    safety = total_slots * len(requirements) * num_teams + 10
-    steps = 0
-    while not _all_minimums_met(teams, requirements) and pool:
-        steps += 1
-        if steps > safety:
-            raise DraftInfeasibleError("Internal stop: could not finish minimum phase.")
-        choice = _pick_best_minimum_assignment(teams, pool, requirements, roster_size)
-        if choice is None:
-            raise DraftInfeasibleError(
-                "Cannot assign players to satisfy all positional minimums from this pool."
-            )
-        player, ti, pos = choice
-        assign_player_to_team(teams[ti], player, pos)
-        pool = [p for p in pool if p.player_id != player.player_id]
+    # Phase 1 — positional minimums, snake order
+    pool = _phase_one_snake(teams, pool, requirements, roster_size)
+    if not _all_minimums_met(teams, requirements):
+        raise DraftInfeasibleError(
+            "Cannot assign players to satisfy all positional minimums from this pool."
+        )
 
     # Phase 2 — fill benches (snake order)
     _phase_two_snake(teams, pool, roster_size)

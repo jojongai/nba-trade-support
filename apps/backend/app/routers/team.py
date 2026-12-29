@@ -57,3 +57,6 @@ def team_analyze(body: TeamAnalyzeRequest) -> dict[str, Any]:
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
+    except (KeyError, TypeError) as e:
+        # Malformed roster or benchmarks payload: a client error, not a server crash.
+        raise HTTPException(status_code=400, detail=f"Malformed request: missing or invalid field {e}") from e

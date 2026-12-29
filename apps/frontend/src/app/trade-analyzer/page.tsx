@@ -3,7 +3,7 @@
 import { useState, useEffect, useMemo, useRef } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Search, X, RefreshCw, UserPlus, BarChart3, Info } from "lucide-react";
+import { X, Plus, RotateCcw, BarChart3, Check, ChevronDown } from "lucide-react";
 import { getLeagueSettings, DEFAULT_ROSTER_SETTINGS, type RosterSettings } from "@/lib/league-settings";
 import {
   fetchRankings,
@@ -34,13 +34,29 @@ import {
 import {
   buildPlayerTradeValuesMap,
   buildRosterPlayersForTeamAnalysis,
+  buildRosterSnapshot,
 } from "@/lib/team-analysis";
 import { saveTeamAnalysisResultsPayload } from "@/lib/team-analysis-storage";
 import { buildTradeContextForLLM } from "@/lib/trade-context";
 import { isLLMTradeResponse, type LLMTradeResponse } from "@/lib/llm-response";
 import { computeTradeValues } from "@/lib/trade-value";
+import { nameMatches } from "@/lib/search";
 import type { FantasyPlayer } from "@/types/players";
 import { PlayerCard } from "@/components/PlayerCard";
+import { PlayerSearch } from "@/components/PlayerSearch";
+import {
+  Button,
+  Container,
+  Delta,
+  EmptyState,
+  Modal,
+  Notice,
+  PageHeader,
+  PanelHeader,
+  Spinner,
+  buttonClass,
+  cx,
+} from "@/components/ui";
 import dynamic from "next/dynamic";
 
 const TradeEvaluation = dynamic(
@@ -139,6 +155,8 @@ const TRADE_ANALYZER_STORAGE_KEY = "nba-trade-support/trade-analyzer-state";
 
 function getTradeAnalyzerState(): {
   roster: (FantasyPlayer | null)[];
+  /** Slot label for each roster entry (added later; older saves lack it). */
+  slots?: string[];
   tradingAway: FantasyPlayer[];
   receiving: FantasyPlayer[];
 } | null {
@@ -148,9 +166,10 @@ function getTradeAnalyzerState(): {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as unknown;
     if (!parsed || typeof parsed !== "object") return null;
-    const o = parsed as { roster?: unknown[]; tradingAway?: unknown[]; receiving?: unknown[] };
+    const o = parsed as { roster?: unknown[]; slots?: unknown[]; tradingAway?: unknown[]; receiving?: unknown[] };
     return {
       roster: Array.isArray(o.roster) ? (o.roster as (FantasyPlayer | null)[]) : [],
+      slots: Array.isArray(o.slots) ? o.slots.map(String) : undefined,
       tradingAway: Array.isArray(o.tradingAway) ? (o.tradingAway as FantasyPlayer[]) : [],
       receiving: Array.isArray(o.receiving) ? (o.receiving as FantasyPlayer[]) : [],
     };
@@ -161,6 +180,7 @@ function getTradeAnalyzerState(): {
 
 function setTradeAnalyzerState(state: {
   roster: (FantasyPlayer | null)[];
+  slots: string[];
   tradingAway: FantasyPlayer[];
   receiving: FantasyPlayer[];
 }): void {
@@ -170,6 +190,42 @@ function setTradeAnalyzerState(state: {
   } catch {
     // ignore
   }
+}
+
+function isSavedPlayer(p: unknown): p is FantasyPlayer {
+  return Boolean(p && typeof p === "object" && "id" in p && "name" in p);
+}
+
+/**
+ * Put saved players back into the current slot layout. Slot settings may have changed since
+ * the save, so match by slot label first, then any empty slot the player is eligible for, then
+ * the bench, then a new IL spot. Nobody is dropped or placed in an ineligible slot.
+ */
+function restoreRoster(
+  slots: RosterPosition[],
+  roster: (FantasyPlayer | null)[],
+  labels: string[] | undefined
+): RosterPosition[] {
+  const fits = (slot: RosterPosition, p: FantasyPlayer) =>
+    !slot.player && getFantasyPositionsForApiPosition(p.position).some((pos) => slot.eligiblePositions.includes(pos));
+  const pending: FantasyPlayer[] = [];
+  roster.forEach((p, i) => {
+    if (!isSavedPlayer(p)) return;
+    // Legacy saves (no labels): assume the old default layout lined up index-for-index.
+    const label = labels?.[i] ?? slots[i]?.position;
+    const target = slots.find((s) => s.position === label && fits(s, p));
+    if (target && label !== "IL") target.player = p;
+    else pending.push(p);
+  });
+  for (const p of pending) {
+    const target =
+      slots.find((s) => s.position !== "BENCH" && s.position !== "UTIL" && s.position !== "IL" && fits(s, p)) ??
+      slots.find((s) => s.position === "UTIL" && fits(s, p)) ??
+      slots.find((s) => s.position === "BENCH" && fits(s, p));
+    if (target) target.player = p;
+    else slots.push({ position: "IL", player: p, eligiblePositions: POSITION_ELIGIBLE.IL });
+  }
+  return slots;
 }
 
 export default function TradeAnalyzerPage() {
@@ -223,10 +279,7 @@ export default function TradeAnalyzerPage() {
       positionAllowList?: string[] // when set, player's API position must map to at least one of these fantasy positions (for slot)
     ): FantasyPlayer[] => {
       return players.filter((player) => {
-        if (searchQuery.trim()) {
-          const q = searchQuery.trim().toLowerCase();
-          if (!(player.name || "").toLowerCase().includes(q)) return false;
-        }
+        if (searchQuery.trim() && !nameMatches(player.name || "", searchQuery)) return false;
         if (positionFilter) {
           if (ALL_FANTASY_POSITIONS.includes(positionFilter)) {
             const playerFantasy = getFantasyPositionsForApiPosition(player.position);
@@ -257,20 +310,7 @@ export default function TradeAnalyzerPage() {
     const slots = buildRosterSlots(rs);
     const savedTrade = getTradeAnalyzerState();
     if (savedTrade && Array.isArray(savedTrade.roster)) {
-      for (let i = 0; i < slots.length && i < savedTrade.roster.length; i++) {
-        const p = savedTrade.roster[i];
-        slots[i].player = p && typeof p === "object" && p !== null && "id" in p && "name" in p ? (p as FantasyPlayer) : null;
-      }
-      // Extra saved entries = IL spots
-      for (let i = slots.length; i < savedTrade.roster.length; i++) {
-        const p = savedTrade.roster[i];
-        slots.push({
-          position: "IL",
-          player: p && typeof p === "object" && p !== null && "id" in p && "name" in p ? (p as FantasyPlayer) : null,
-          eligiblePositions: ["PG", "SG", "SF", "PF", "C"],
-        });
-      }
-      setRosterSlots(slots);
+      setRosterSlots(restoreRoster(slots, savedTrade.roster, savedTrade.slots));
       setTradingAway(Array.isArray(savedTrade.tradingAway) ? (savedTrade.tradingAway as FantasyPlayer[]) : []);
       setReceiving(Array.isArray(savedTrade.receiving) ? (savedTrade.receiving as FantasyPlayer[]) : []);
     } else {
@@ -289,6 +329,7 @@ export default function TradeAnalyzerPage() {
     }
     setTradeAnalyzerState({
       roster: rosterSlots.map((s) => s.player),
+      slots: rosterSlots.map((s) => s.position),
       tradingAway,
       receiving,
     });
@@ -307,15 +348,6 @@ export default function TradeAnalyzerPage() {
     const t = window.setTimeout(() => setShowRosterIncompleteToast(false), 6500);
     return () => window.clearTimeout(t);
   }, [showRosterIncompleteToast]);
-
-  useEffect(() => {
-    if (!showLeagueSettingsConfirmModal) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setShowLeagueSettingsConfirmModal(false);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [showLeagueSettingsConfirmModal]);
 
   // Scroll to trade summary when analysis is requested
   useEffect(() => {
@@ -349,6 +381,14 @@ export default function TradeAnalyzerPage() {
     [rankings]
   );
 
+  /** Standard deviation of player values; the unit for "how lopsided is this trade". */
+  const valueSpread = useMemo(() => {
+    const vals = [...tradeValueMap.values()];
+    if (!vals.length) return 1;
+    const m = vals.reduce((a, b) => a + b, 0) / vals.length;
+    return Math.sqrt(vals.reduce((t, v) => t + (v - m) ** 2, 0) / vals.length) || 1;
+  }, [tradeValueMap]);
+
   const handleContinueAnalyzeTeam = async () => {
     setDraftSimError(null);
     setTeamAnalysisError(null);
@@ -361,7 +401,8 @@ export default function TradeAnalyzerPage() {
         setDraftSimError("Set the number of teams in League Settings (2–36).");
         return;
       }
-      const rosterSize = 12;
+      // Simulated teams carry the same number of active slots as the user's roster (IL excluded).
+      const rosterSize = Math.max(1, rosterSlots.filter((s) => s.position !== "IL").length);
       const minPool = numTeams * rosterSize;
       const players = buildDraftPlayerPoolFromRankings(rankings, tradeValueMap);
       if (players.length < minPool) {
@@ -373,8 +414,8 @@ export default function TradeAnalyzerPage() {
 
       const { roster_players, roster_slots: slotsForAnalyze } =
         buildRosterPlayersForTeamAnalysis(rosterSlots, rankings, tradeValueMap);
-      if (roster_players.length === 0) {
-        setDraftSimError("Add players to every roster slot before continuing.");
+      if (rosterSlots.some((s) => s.position !== "IL" && s.player == null)) {
+        setDraftSimError("Fill every active roster slot before running team analysis.");
         return;
       }
 
@@ -444,6 +485,7 @@ export default function TradeAnalyzerPage() {
       saveTeamAnalysisResultsPayload({
         teamAnalysis: teamAnalysisResult,
         llm: llmResult,
+        roster: buildRosterSnapshot(rosterSlots, rankings, tradeValueMap),
       });
       router.push("/team-analysis-results");
     } catch (e) {
@@ -474,7 +516,10 @@ export default function TradeAnalyzerPage() {
     saveTeamAnalysisResultsPayload({
       teamAnalysis,
       llm: tradeTargetsLlm,
+      roster: buildRosterSnapshot(rosterSlots, rankings, tradeValueMap),
     });
+    // Re-save only when results change; roster/rankings are stable for a given run.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [teamAnalysis, tradeTargetsLlm]);
 
   const allPlayers = useMemo(
@@ -539,10 +584,11 @@ export default function TradeAnalyzerPage() {
     setSlotSearchQuery("");
   };
 
+  /** Roster click toggles a player in or out of the "You give" side. */
   const addToTradingAway = (player: FantasyPlayer) => {
-    if (!tradingAway.some((p) => p.id === player.id)) {
-      setTradingAway([...tradingAway, player]);
-    }
+    setTradingAway((t) =>
+      t.some((p) => p.id === player.id) ? t.filter((p) => p.id !== player.id) : [...t, player]
+    );
   };
 
   const removeFromTradingAway = (playerId: string) => {
@@ -579,6 +625,7 @@ export default function TradeAnalyzerPage() {
     setSearchingSlotIndex(null);
     setTradeAnalyzerState({
       roster: [],
+      slots: [],
       tradingAway: [],
       receiving: [],
     });
@@ -605,645 +652,536 @@ export default function TradeAnalyzerPage() {
     if (hadPlayer) setTradingAway((t) => t.filter((p) => p.id !== hadPlayer.id));
   };
 
-  const getPositionColor = (position: RosterSlotLabel) => {
-    switch (position) {
-      case "PG": return "bg-blue-500/10 text-blue-400 border-blue-500/30";
-      case "SG": return "bg-purple-500/10 text-purple-400 border-purple-500/30";
-      case "SF": return "bg-green-500/10 text-green-400 border-green-500/30";
-      case "PF": return "bg-yellow-500/10 text-yellow-400 border-yellow-500/30";
-      case "C": return "bg-red-500/10 text-red-400 border-red-500/30";
-      case "G": return "bg-cyan-500/10 text-cyan-400 border-cyan-500/30";
-      case "F": return "bg-orange-500/10 text-orange-400 border-orange-500/30";
-      case "UTIL": return "bg-gray-500/10 text-gray-400 border-gray-500/30";
-      case "BENCH": return "bg-slate-500/10 text-slate-400 border-slate-500/30";
-      case "IL": return "bg-amber-500/10 text-amber-400 border-amber-500/30";
-    }
-  };
-
   const getPositionLabel = (slot: RosterPosition) => {
-    if (slot.position === "UTIL") return "UTIL";
-    if (slot.position === "BENCH") return "Bench";
-    if (slot.position === "IL") return "IL";
-    if (slot.position === "G") return "G";
-    if (slot.position === "F") return "F";
+    if (slot.position === "BENCH") return "BN";
     return slot.position;
   };
 
   const filledCount = rosterSlots.filter((s) => s.player != null).length;
+  // IL spots are optional; only active slots must be filled.
+  const rosterComplete = rosterSlots.every((s) => s.position === "IL" || s.player != null);
+  const activeSlots = rosterSlots.filter((s) => s.position !== "IL").length;
+  const activeFilled = rosterSlots.filter((s) => s.position !== "IL" && s.player != null).length;
+
+  /** Stored players can carry stale values (weights change); always show current ones. */
+  const withFreshValue = (p: FantasyPlayer): FantasyPlayer => {
+    const v = tradeValueMap.get(parseInt(p.id, 10));
+    return v != null ? { ...p, tradeValue: Math.round(v * 100) / 100 } : p;
+  };
+  const giving = tradingAway.map(withFreshValue);
+  const getting = receiving.map(withFreshValue);
+  const giveValue = giving.reduce((s, p) => s + (p.tradeValue ?? 0), 0);
+  const getValue = getting.reduce((s, p) => s + (p.tradeValue ?? 0), 0);
+  const canEvaluate = giving.length > 0 && getting.length > 0;
+  const tradingIds = new Set(tradingAway.map((p) => p.id));
+
+  const runTradeAnalysis = async () => {
+    setAnalysisRequested(true);
+    setLlmLoading(true);
+    setLlmError(null);
+    setLlmAnalysis(null);
+    const leagueSettings = getLeagueSettings();
+    const tradeContext = buildTradeContextForLLM(giving, getting, rankings, {
+      useSavedWeights: true,
+      rosterSlots: rosterSlots.map((s) => ({ position: s.position, player: s.player })),
+      leagueSettings,
+    });
+    try {
+      const data = await fetchTradeAnalysis(tradeContext as unknown as Record<string, unknown>);
+      if (!isLLMTradeResponse(data)) {
+        setLlmError("Invalid analysis response from server.");
+        return;
+      }
+      setLlmAnalysis(data);
+    } catch (e) {
+      setLlmError(e instanceof Error ? e.message : "Analysis failed");
+    } finally {
+      setLlmLoading(false);
+    }
+  };
+
+  const startTeamAnalysis = () => {
+    if (!rosterComplete) {
+      setShowRosterIncompleteToast(true);
+      document.getElementById("current-roster")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      return;
+    }
+    setShowLeagueSettingsConfirmModal(true);
+  };
+
+  const leagueSummary = (() => {
+    if (!showLeagueSettingsConfirmModal) return null;
+    const s = getLeagueSettings();
+    return [
+      ["Format", s?.leagueFormat === "category" ? `Categories (${s?.categoryFormat === "roto" ? "Roto" : "H2H"})` : "Points"],
+      ["Teams", String(s?.teamsInLeague ?? 12)],
+      ["Roster", `${rosterSlots.filter((r) => r.position !== "IL").length} slots`],
+    ] as const;
+  })();
+
+  const PIPELINE_STEPS = [
+    { key: "draft", label: "Simulating a league draft", hint: "Builds benchmark rosters from the player pool" },
+    { key: "analyze", label: "Comparing your roster", hint: "Category percentiles against the simulated league" },
+    { key: "llm", label: "Writing recommendations", hint: "Strengths, weaknesses, and trade targets" },
+  ] as const;
+  const stageIndex = PIPELINE_STEPS.findIndex((s) => s.key === pipelineStage);
 
   return (
-    <div className="min-h-screen bg-[#0E1117] py-8">
+    <div className="pb-24">
       {showRosterIncompleteToast && (
-        <div
-          className="fixed left-1/2 top-4 z-[200] w-[calc(100%-2rem)] max-w-md -translate-x-1/2 rounded-lg border border-amber-500/40 bg-gray-900/95 px-4 py-3 shadow-lg backdrop-blur-sm"
-          role="status"
-        >
-          <div className="flex gap-3">
-            <Info className="mt-0.5 h-5 w-5 shrink-0 text-amber-400" aria-hidden />
-            <p className="flex-1 text-sm leading-snug text-gray-100">
-              Please add a player to every roster slot before analyzing your team.
-            </p>
-            <button
-              type="button"
-              onClick={() => setShowRosterIncompleteToast(false)}
-              className="shrink-0 rounded p-0.5 text-gray-400 transition-colors hover:bg-white/10 hover:text-white"
-              aria-label="Dismiss notification"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
+        <div className="fixed left-1/2 top-16 z-[150] w-[calc(100%-2rem)] max-w-sm -translate-x-1/2 animate-slide-up">
+          <Notice tone="warn" onDismiss={() => setShowRosterIncompleteToast(false)} className="bg-raised shadow-xl">
+            Fill every active roster slot before analyzing your team ({activeFilled}/{activeSlots} filled; IL spots are optional).
+          </Notice>
         </div>
       )}
 
-      {showLeagueSettingsConfirmModal && (
-        <div
-          className="fixed inset-0 z-[210] flex items-center justify-center p-4 bg-black/70"
-          role="dialog"
-          aria-modal="true"
-          aria-busy={draftSimLoading}
-          aria-labelledby="league-settings-confirm-title"
-          onClick={() => {
-            if (!draftSimLoading) setShowLeagueSettingsConfirmModal(false);
-          }}
-        >
-          <div
-            className="w-full max-w-md rounded-xl border border-gray-600 bg-gray-900 p-6 shadow-xl text-center"
-            onClick={(e) => e.stopPropagation()}
-          >
-            {draftSimLoading ? (
-              <div className="flex flex-col items-center justify-center py-10 px-2">
-                <div
-                  className="h-16 w-16 rounded-full border-4 border-black border-t-orange-500 border-r-orange-500/30 animate-spin"
-                  aria-hidden
-                />
-                <h2
-                  id="league-settings-confirm-title"
-                  className="text-lg font-semibold text-white mt-6 mb-1"
-                >
-                  {pipelineStage === "analyze"
-                    ? "Analyzing your roster…"
-                    : pipelineStage === "llm"
-                      ? "Generating AI insights…"
-                      : "Running simulation…"}
-                </h2>
-                <p className="text-sm text-gray-400 max-w-xs">
-                  {pipelineStage === "analyze"
-                    ? "Comparing your team to the synthetic league and trade targets."
-                    : pipelineStage === "llm"
-                      ? "Team overview, strengths, weaknesses, and trade ideas."
-                      : "Building synthetic league benchmarks from your player pool."}
-                </p>
-              </div>
-            ) : (
-              <>
-                <h2
-                  id="league-settings-confirm-title"
-                  className="text-lg font-semibold text-white mb-2"
-                >
-                  Before we analyze
-                </h2>
-                <p className="text-sm text-gray-400 mb-6 leading-relaxed">
-                  Confirm your league settings (format, scoring, roster size, and number of
-                  teams) look right. You can update them anytime in League Settings.
-                </p>
-                <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:justify-center">
-                  <Link
-                    href="/league-settings"
-                    className="inline-flex items-center justify-center rounded-lg border border-gray-600 bg-gray-800 px-4 py-2.5 text-sm font-medium text-white hover:bg-gray-700 focus:outline-none focus:ring-2 focus:ring-orange-500 sm:order-1"
-                    onClick={() => setShowLeagueSettingsConfirmModal(false)}
-                  >
-                    Click here to edit
-                  </Link>
-                  <button
-                    type="button"
-                    disabled={rankingsLoading}
-                    onClick={() => void handleContinueAnalyzeTeam()}
-                    className="inline-flex items-center justify-center rounded-lg bg-orange-500 px-4 py-2.5 text-sm font-medium text-white hover:bg-orange-600 focus:outline-none focus:ring-2 focus:ring-orange-400 disabled:opacity-60 disabled:pointer-events-none sm:order-2"
-                  >
-                    Click here to continue
-                  </button>
-                </div>
-              </>
-            )}
-          </div>
-        </div>
-      )}
-
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="mb-8 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-          <h1 className="text-3xl font-normal text-white">Trade Analyzer</h1>
-          <button
-            type="button"
-            onClick={() => {
-              if (filledCount < rosterSlots.length) {
-                setShowRosterIncompleteToast(true);
-                document.getElementById("current-roster")?.scrollIntoView({
-                  behavior: "smooth",
-                  block: "start",
-                });
-                return;
-              }
-              setShowLeagueSettingsConfirmModal(true);
-            }}
-            className="inline-flex w-full sm:w-auto items-center justify-center gap-2 rounded-lg bg-orange-500 px-4 py-1.5 text-base font-normal text-white shadow-sm transition-colors hover:bg-orange-600 focus:outline-none focus:ring-2 focus:ring-orange-400 focus:ring-offset-2 focus:ring-offset-[#0E1117]"
-          >
-            <BarChart3 className="h-5 w-5 shrink-0" />
-            Analyze my Team
-          </button>
-        </div>
-
-        {rankingsError && (
-          <p className="mb-4 text-sm text-red-400">{rankingsError}</p>
-        )}
-        {draftSimError && (
-          <p className="mb-4 text-sm text-red-400">{draftSimError}</p>
-        )}
-
-        {draftSimTeams &&
-          draftSimTeams.length > 0 &&
-          !draftSimLoading && (
-          <div
-            id="draft-simulation"
-            className="mb-6 rounded-xl border border-gray-700 bg-gray-800/50 p-4 scroll-mt-8"
-          >
-            <h3 className="text-lg font-semibold text-white mb-1">Simulated draft</h3>
-            <p className="text-sm text-gray-400 mb-3">
-              {draftSimTeams.length} teams × {draftSimTeams[0]?.roster.length ?? 12} players.
-              Pool = all ranked players sorted by trade value (larger than total slots is fine).
-              Minimums: 1 per PG/SG/SF/PF/C per team first; remaining spots filled in snake order.
-              {draftSimFromCache && (
-                <span className="block mt-1 text-gray-500">
-                  Using saved simulation (same league size and player pool as last run).
-                </span>
-              )}
-            </p>
-            {draftSimBenchmarks && (
-              <div className="text-sm text-gray-300 mb-3 rounded-lg bg-gray-900/40 border border-gray-600/50 px-3 py-2">
-                <span className="font-medium text-white">League benchmarks</span>
-                <span className="text-gray-500 text-xs ml-2">(value sum + category distributions)</span>
-                <div className="mt-1 text-gray-400">
-                  Overall: avg{" "}
-                  <span className="text-gray-200 tabular-nums">
-                    {draftSimBenchmarks.overall.average_score.toFixed(1)}
-                  </span>
-                  {" · "}
-                  median{" "}
-                  <span className="text-gray-200 tabular-nums">
-                    {draftSimBenchmarks.overall.median_score.toFixed(1)}
-                  </span>
-                  {" · "}
-                  range{" "}
-                  <span className="text-gray-200 tabular-nums">
-                    {draftSimBenchmarks.overall.min_score.toFixed(1)}–
-                    {draftSimBenchmarks.overall.max_score.toFixed(1)}
-                  </span>
-                </div>
-              </div>
-            )}
-            <p className="text-xs text-gray-500 mb-3">
-              Full analysis (draft sim → league comparison → AI) runs automatically when you click
-              Continue in the league settings step; you are sent to the Team analysis page when it
-              finishes.
-            </p>
-            {teamAnalysisError && (
-              <p className="text-sm text-red-400 mb-2">{teamAnalysisError}</p>
-            )}
-            {teamAnalysis && (
-              <div className="mb-4 rounded-lg border border-gray-600 bg-gray-900/50 p-3 text-sm text-gray-300 space-y-2">
-                <div>
-                  <span className="text-white font-medium">Your team vs synthetic league</span>
-                  <span className="text-gray-500 ml-2 tabular-nums">
-                    overall percentile{" "}
-                    {teamAnalysis.league_comparison.overall.percentile_estimate.toFixed(0)}%
-                  </span>
-                </div>
-                <ul className="list-disc list-inside text-gray-400 text-xs space-y-0.5">
-                  {teamAnalysis.flags.map((f) => (
-                    <li key={f}>{f}</li>
-                  ))}
-                </ul>
-                <div>
-                  <span className="text-gray-500 text-xs uppercase tracking-wide">
-                    Suggested directions
-                  </span>
-                  <ul className="mt-1 text-xs text-gray-400 list-decimal list-inside space-y-0.5">
-                    {teamAnalysis.candidate_actions.map((a) => (
-                      <li key={a}>{a}</li>
-                    ))}
-                  </ul>
-                </div>
-              </div>
-            )}
-            {tradeTargetsBundleFromAnalysis && (
-              <div className="mb-4 rounded-lg border border-emerald-900/50 bg-emerald-950/20 p-3 text-sm text-gray-300">
-                <p className="text-white font-medium">Trade target candidates (deterministic)</p>
-                <p className="text-xs text-gray-500 mt-1">
-                  Needs: {tradeTargetsBundleFromAnalysis.needs.join(", ") || "—"} · Avoid hurting:{" "}
-                  {tradeTargetsBundleFromAnalysis.avoid_hurting.join(", ") || "—"}
-                </p>
-                <p className="text-xs text-gray-500 mt-1">
-                  Trade chips: {tradeTargetsBundleFromAnalysis.trade_assets.join(", ") || "—"}
-                </p>
-                {tradeTargetsBundleFromAnalysis.summary_for_prompt.note && (
-                  <p className="text-xs text-amber-400 mt-2">
-                    {tradeTargetsBundleFromAnalysis.summary_for_prompt.note}
-                  </p>
-                )}
-                <ul className="mt-2 max-h-40 overflow-y-auto text-xs space-y-1">
-                  {tradeTargetsBundleFromAnalysis.curated_for_llm.slice(0, 12).map((c) => (
-                    <li key={c.player_id}>
-                      <span className="text-gray-200">{c.name}</span>
-                      <span className="text-gray-500 ml-2">
-                        {c.position} {c.team} · fit {c.fit_score.toFixed(2)}
+      <Modal
+        open={showLeagueSettingsConfirmModal}
+        onClose={() => setShowLeagueSettingsConfirmModal(false)}
+        labelledBy="league-settings-confirm-title"
+        dismissible={!draftSimLoading}
+      >
+        {draftSimLoading ? (
+          <div className="p-5" aria-busy="true">
+            <h2 id="league-settings-confirm-title" className="text-[15px] font-semibold text-ink">
+              Analyzing your team
+            </h2>
+            <p className="mt-1 text-xs text-ink-faint">This usually takes 10–30 seconds.</p>
+            <ol className="mt-5 space-y-3">
+              {PIPELINE_STEPS.map((step, i) => {
+                const state = i < stageIndex ? "done" : i === stageIndex ? "active" : "pending";
+                return (
+                  <li key={step.key} className="flex items-start gap-3">
+                    <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center">
+                      {state === "done" && <Check className="h-3.5 w-3.5 text-win-text" />}
+                      {state === "active" && <Spinner />}
+                      {state === "pending" && <span className="h-1.5 w-1.5 rounded-full bg-ink-ghost" />}
+                    </span>
+                    <span>
+                      <span className={cx("block text-[13px]", state === "pending" ? "text-ink-faint" : "text-ink")}>
+                        {step.label}
                       </span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
-            {tradeTargetsLlm && (
-              <div className="mb-4 rounded-lg border border-gray-600 bg-gray-900/40 p-3 text-sm space-y-3">
-                <div>
-                  <p className="text-white font-medium">{tradeTargetsLlm.team_identity}</p>
-                  <p className="text-gray-400 mt-2">{tradeTargetsLlm.narrative_summary}</p>
-                </div>
-                <div className="grid gap-3 sm:grid-cols-2 text-xs">
-                  <div>
-                    <span className="text-gray-500 uppercase tracking-wide">Strengths</span>
-                    <ul className="text-gray-300 mt-1 space-y-0.5">
-                      {tradeTargetsLlm.strengths.map((t) => (
-                        <li key={t}>• {t}</li>
-                      ))}
-                    </ul>
+                      <span className="block text-xs text-ink-ghost">{step.hint}</span>
+                    </span>
+                  </li>
+                );
+              })}
+            </ol>
+          </div>
+        ) : (
+          <>
+            <div className="p-5">
+              <h2 id="league-settings-confirm-title" className="text-[15px] font-semibold text-ink">
+                Confirm league settings
+              </h2>
+              <p className="mt-1 text-[13px] leading-relaxed text-ink-muted">
+                The analysis benchmarks your roster against a simulated league built from these settings.
+              </p>
+              <dl className="mt-4 divide-y divide-line rounded border border-line">
+                {leagueSummary?.map(([k, v]) => (
+                  <div key={k} className="flex items-center justify-between px-3 py-2 text-[13px]">
+                    <dt className="text-ink-faint">{k}</dt>
+                    <dd className="text-ink">{v}</dd>
                   </div>
-                  <div>
-                    <span className="text-gray-500 uppercase tracking-wide">Weaknesses</span>
-                    <ul className="text-gray-300 mt-1 space-y-0.5">
-                      {tradeTargetsLlm.weaknesses.map((t) => (
-                        <li key={t}>• {t}</li>
-                      ))}
-                    </ul>
-                  </div>
-                </div>
+                ))}
+              </dl>
+            </div>
+            <div className="flex items-center justify-end gap-2 border-t border-line bg-canvas/50 px-5 py-3">
+              <Link
+                href="/league-settings"
+                className={buttonClass("ghost")}
+                onClick={() => setShowLeagueSettingsConfirmModal(false)}
+              >
+                Edit settings
+              </Link>
+              <Button variant="primary" disabled={rankingsLoading} onClick={() => void handleContinueAnalyzeTeam()}>
+                Run analysis
+              </Button>
+            </div>
+          </>
+        )}
+      </Modal>
+
+      <Container className="pt-8">
+        <PageHeader
+          title="Trade Analyzer"
+          description="Enter your roster, then choose who you give and who you get. Values are weighted to your league settings."
+          actions={
+            <Button onClick={startTeamAnalysis} title="Benchmark your full roster against a simulated league">
+              <BarChart3 className="h-4 w-4 text-ink-faint" />
+              Analyze my team
+            </Button>
+          }
+        />
+
+        {(rankingsError || draftSimError) && (
+          <div className="mt-4 space-y-2">
+            {rankingsError && <Notice tone="error">{rankingsError}</Notice>}
+            {draftSimError && <Notice tone="error">{draftSimError}</Notice>}
+          </div>
+        )}
+
+        {draftSimTeams && draftSimTeams.length > 0 && !draftSimLoading && (
+          <details id="draft-simulation" className="panel group mt-4 scroll-mt-16">
+            <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3">
+              <span className="text-[13px] font-medium text-ink">
+                Simulation output
+                <span className="ml-2 font-normal text-ink-faint">
+                  {draftSimTeams.length} teams × {draftSimTeams[0]?.roster.length ?? 12} players
+                  {draftSimFromCache && " · cached"}
+                </span>
+              </span>
+              <ChevronDown className="h-4 w-4 text-ink-faint transition-transform group-open:rotate-180" />
+            </summary>
+            <div className="space-y-4 border-t border-line px-4 py-4 text-[13px] text-ink-muted">
+              {draftSimBenchmarks && (
+                <p>
+                  <span className="label mr-2">League value</span>
+                  avg <span className="num text-ink">{draftSimBenchmarks.overall.average_score.toFixed(1)}</span> · median{" "}
+                  <span className="num text-ink">{draftSimBenchmarks.overall.median_score.toFixed(1)}</span> · range{" "}
+                  <span className="num text-ink">
+                    {draftSimBenchmarks.overall.min_score.toFixed(1)}–{draftSimBenchmarks.overall.max_score.toFixed(1)}
+                  </span>
+                </p>
+              )}
+              {teamAnalysisError && <Notice tone="error">{teamAnalysisError}</Notice>}
+              {teamAnalysis && (
                 <div>
-                  <span className="text-gray-500 text-xs uppercase tracking-wide">Insights</span>
-                  <ul className="text-gray-300 mt-1 text-xs space-y-0.5 list-disc list-inside">
-                    {tradeTargetsLlm.insights.map((t) => (
-                      <li key={t}>{t}</li>
+                  <p className="text-ink">
+                    Overall percentile{" "}
+                    <span className="num">{teamAnalysis.league_comparison.overall.percentile_estimate.toFixed(0)}</span>
+                  </p>
+                  <ul className="mt-1 list-inside list-disc text-xs text-ink-faint">
+                    {teamAnalysis.flags.map((f) => (
+                      <li key={f}>{f}</li>
                     ))}
                   </ul>
                 </div>
-                <div className="grid gap-2 sm:grid-cols-2 text-xs">
-                  <div>
-                    <span className="text-gray-500">Top improvements</span>
-                    <ul className="text-gray-300 mt-1">
-                      {tradeTargetsLlm.top_improvements.map((t) => (
-                        <li key={t}>• {t}</li>
-                      ))}
-                    </ul>
-                  </div>
-                  <div>
-                    <span className="text-gray-500">Move types</span>
-                    <ul className="text-gray-300 mt-1">
-                      {tradeTargetsLlm.recommended_move_types.map((t) => (
-                        <li key={t}>• {t}</li>
-                      ))}
-                    </ul>
-                  </div>
+              )}
+              {tradeTargetsBundleFromAnalysis && (
+                <div className="text-xs">
+                  <p className="label mb-1">Candidate targets</p>
+                  <p className="text-ink-faint">
+                    Needs {tradeTargetsBundleFromAnalysis.needs.join(", ") || "—"} · protect{" "}
+                    {tradeTargetsBundleFromAnalysis.avoid_hurting.join(", ") || "—"} · chips{" "}
+                    {tradeTargetsBundleFromAnalysis.trade_assets.join(", ") || "—"}
+                  </p>
+                  <ul className="mt-2 max-h-40 space-y-0.5 overflow-y-auto">
+                    {tradeTargetsBundleFromAnalysis.curated_for_llm.slice(0, 12).map((c) => (
+                      <li key={c.player_id}>
+                        <span className="text-ink">{c.name}</span>
+                        <span className="ml-2 text-ink-ghost">
+                          {c.position} {c.team} · fit <span className="num">{c.fit_score.toFixed(2)}</span>
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
                 </div>
-                <div className="border-t border-gray-700 pt-3">
-                  <p className="text-gray-400 text-sm">{tradeTargetsLlm.summary}</p>
-                  <p className="text-xs text-gray-500 mt-2">{tradeTargetsLlm.constraint_acknowledgment}</p>
+              )}
+              {tradeTargetsLlm && (
+                <div className="space-y-2">
+                  <p className="text-ink">{tradeTargetsLlm.team_identity}</p>
+                  <p>{tradeTargetsLlm.narrative_summary}</p>
                   {tradeTargetsTopThree.length > 0 && (
-                    <ol className="mt-3 space-y-2 list-decimal list-outside pl-5 text-gray-300 [&>li]:marker:text-emerald-400/90">
+                    <ol className="list-inside list-decimal space-y-1 text-xs">
                       {tradeTargetsTopThree.map((t) => (
-                        <li key={`${t.rank}-${t.name}`} className="pl-1 leading-relaxed">
-                          <span className="font-medium text-white">{t.name}</span>
-                          <span className="block text-gray-400 text-xs mt-0.5">{t.why_fit}</span>
-                          <span className="block text-gray-500 text-xs mt-0.5">
-                            {t.trade_construction}
-                          </span>
+                        <li key={`${t.rank}-${t.name}`}>
+                          <span className="text-ink">{t.name}</span> — {t.why_fit}
                         </li>
                       ))}
                     </ol>
                   )}
                 </div>
-              </div>
-            )}
-            <details className="text-sm">
-              <summary className="cursor-pointer text-orange-400 hover:text-orange-300">
-                View team rosters
-              </summary>
-              <ul className="mt-3 space-y-3 max-h-80 overflow-y-auto text-gray-300">
+              )}
+              <ul className="max-h-72 space-y-2 overflow-y-auto text-xs">
                 {draftSimTeams.map((t) => (
-                  <li key={t.id} className="border-b border-gray-700/80 pb-2 last:border-0">
-                    <span className="font-medium text-white">Team {t.id + 1}</span>
-                    <span className="text-gray-500 text-xs ml-2">
-                      ({t.roster.length} players)
-                    </span>
-                    <div className="text-xs text-gray-500 mt-1">
-                      Positions:{" "}
+                  <li key={t.id} className="border-t border-line pt-2">
+                    <span className="text-ink">Team {t.id + 1}</span>
+                    <span className="ml-2 text-ink-ghost">
                       {Object.entries(t.position_counts)
-                        .map(([k, v]) => `${k}:${v}`)
-                        .join(" · ") || "—"}
-                    </div>
-                    <div className="text-xs mt-1 leading-relaxed">
-                      {t.roster.map((p) => p.name).join(", ")}
-                    </div>
+                        .map(([k, v]) => `${k} ${v}`)
+                        .join(" · ")}
+                    </span>
+                    <div className="mt-0.5 text-ink-faint">{t.roster.map((p) => p.name).join(", ")}</div>
                   </li>
                 ))}
               </ul>
-            </details>
-          </div>
+            </div>
+          </details>
         )}
 
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-8">
-          {/* LEFT: My Team */}
-          <div id="current-roster" className="bg-gray-800/50 rounded-xl border border-gray-700 p-6 scroll-mt-8">
-            <div className="flex items-center justify-between mb-4">
-              <h2 className="text-xl font-semibold text-white">Your Current Roster</h2>
-              <span className="text-sm text-gray-400">
-                {filledCount}/{rosterSlots.length} filled
-              </span>
-            </div>
-
-            <div className="flex items-center justify-between gap-4 mb-4">
-              <Link
-                href="/league-settings"
-                className="text-sm text-gray-400 hover:text-white underline focus:outline-none focus:ring-2 focus:ring-orange-500 rounded"
-              >
-                Modify Positions
-              </Link>
-              <button
-                type="button"
-                onClick={clearAll}
-                className="text-sm text-gray-400 hover:text-white underline focus:outline-none focus:ring-2 focus:ring-orange-500 rounded"
-              >
-                Clear all
-              </button>
-            </div>
+        <div className="mt-6 grid grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(320px,380px)_1fr]">
+          {/* Roster */}
+          <section id="current-roster" className="panel scroll-mt-16 lg:sticky lg:top-16">
+            <PanelHeader
+              title="Your roster"
+              meta={
+                <span className="num">
+                  {filledCount}/{rosterSlots.length}
+                </span>
+              }
+              actions={
+                <>
+                  <Link href="/league-settings" className={buttonClass("ghost", "sm")}>
+                    Edit slots
+                  </Link>
+                  <Button variant="ghost" size="sm" onClick={clearAll} disabled={filledCount === 0 && tradingAway.length === 0 && receiving.length === 0}>
+                    Clear
+                  </Button>
+                </>
+              }
+            />
 
             {rankingsLoading ? (
-              <div className="text-sm text-gray-400 py-8">Loading players…</div>
-            ) : (
-              <div className="space-y-1">
-                {rosterSlots.map((slot, index) => (
-                  <div
-                    key={`${slot.position}-${index}`}
-                    className="bg-gray-900/50 rounded border border-gray-700 overflow-hidden"
-                  >
-                    {/* One line: position | add player or player name */}
-                    <div className={`flex items-center gap-2 min-h-0 border-l-2 ${getPositionColor(slot.position)} px-2 py-1.5`}>
-                      <span className="text-xs font-semibold shrink-0 w-10">
-                        {getPositionLabel(slot)}
-                      </span>
-                      <span className="text-gray-500 shrink-0">|</span>
-                      {slot.player ? (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => addToTradingAway(slot.player!)}
-                            className="flex-1 min-w-0 flex items-center gap-2 text-left hover:bg-gray-800/50 rounded py-0.5 px-1 -mx-1"
-                          >
-                            <span className="text-sm text-white truncate">
-                              {slot.player.name}
-                            </span>
-                            {slot.player.team != null && (
-                              <span className="text-xs text-gray-400 shrink-0">{slot.player.team}</span>
-                            )}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => removePlayerFromSlot(index)}
-                            className="p-0.5 rounded hover:bg-red-500/20 text-gray-400 hover:text-red-400 shrink-0"
-                          >
-                            <X className="w-4 h-4" />
-                          </button>
-                        </>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => openSlotSearch(index)}
-                          className="flex-1 min-w-0 flex items-center gap-1.5 text-left text-gray-500 hover:text-gray-300 hover:bg-gray-800/50 rounded py-0.5 px-1 -mx-1"
-                        >
-                          <UserPlus className="w-4 h-4 shrink-0" />
-                          <span className="text-xs">Add player</span>
-                        </button>
-                      )}
-                      {slot.position === "IL" && (
-                        <button
-                          type="button"
-                          onClick={() => removeIlSpot(index)}
-                          className="p-0.5 rounded hover:bg-red-500/20 text-gray-400 hover:text-red-400 shrink-0 ml-auto"
-                          aria-label="Remove IL spot"
-                        >
-                          <X className="w-4 h-4" />
-                        </button>
-                      )}
-                    </div>
-
-                    {!slot.player && searchingSlotIndex === index && (
-                      <div className="p-2 border-t border-gray-700 bg-gray-900/70">
-                        <div className="relative">
-                          <Search className="absolute left-2 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
-                          <input
-                            type="text"
-                            placeholder="Search players..."
-                            value={slotSearchQuery}
-                            onChange={(e) => setSlotSearchQuery(e.target.value)}
-                            className="w-full pl-7 pr-7 py-1.5 bg-gray-800 border border-gray-600 rounded text-white text-xs placeholder-gray-500 focus:outline-none focus:border-orange-500"
-                            autoFocus
-                          />
-                          <button
-                            type="button"
-                            onClick={closeSlotSearch}
-                            className="absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 hover:bg-gray-700 rounded"
-                          >
-                            <X className="w-4 h-4 text-gray-400" />
-                          </button>
-                        </div>
-                        {slotSearchQuery.trim() && (
-                          <div className="mt-2 max-h-48 overflow-y-auto space-y-0.5">
-                            {getFilteredPlayersForSlot(index).slice(0, 10).map((player) => (
-                              <button
-                                key={player.id}
-                                type="button"
-                                onClick={() => addPlayerToSlot(index, player)}
-                                className="w-full py-1.5 px-2 hover:bg-gray-800 rounded text-left flex items-center gap-2"
-                              >
-                                <span className="text-xs text-white truncate flex-1">{player.name}</span>
-                                <span className="text-xs text-gray-400 shrink-0">{player.team ?? "—"} • {player.position ?? "—"}</span>
-                              </button>
-                            ))}
-                            {getFilteredPlayersForSlot(index).length === 0 && (
-                              <div className="text-xs text-gray-500 text-center py-1.5">No players found</div>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    )}
+              <div className="divide-y divide-line">
+                {Array.from({ length: 10 }).map((_, i) => (
+                  <div key={i} className="flex items-center gap-3 px-4 py-[11px]">
+                    <div className="h-3 w-6 animate-pulse rounded-sm bg-raised" />
+                    <div className="h-3 animate-pulse rounded-sm bg-raised" style={{ width: `${55 - (i % 4) * 8}%` }} />
                   </div>
                 ))}
               </div>
-            )}
+            ) : (
+              <>
+                {filledCount > 0 && (
+                  <p className="border-b border-line px-4 py-2 text-xs text-ink-faint">
+                    Click a player to add them to the trade.
+                  </p>
+                )}
+                <ul className="divide-y divide-line">
+                  {rosterSlots.map((slot, index) => {
+                    const p = slot.player;
+                    const inTrade = p ? tradingIds.has(p.id) : false;
+                    const searching = !p && searchingSlotIndex === index;
+                    return (
+                      <li key={`${slot.position}-${index}`} className={cx("relative", inTrade && "bg-accent-soft")}>
+                        <div className="flex min-h-[40px] items-center gap-3 pl-4 pr-2">
+                          <span
+                            className={cx(
+                              "num w-9 shrink-0 text-2xs font-medium",
+                              slot.position === "IL" ? "text-loss-text/80" : "text-ink-ghost"
+                            )}
+                          >
+                            {getPositionLabel(slot)}
+                          </span>
 
-            {!rankingsLoading && (
-              <button
-                type="button"
-                onClick={addIlSpot}
-                className="mt-3 w-full text-sm text-gray-400 hover:text-white underline focus:outline-none focus:ring-2 focus:ring-orange-500 rounded py-2"
-              >
-                click to add IL spot
-              </button>
-            )}
-          </div>
+                          {p ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => addToTradingAway(p)}
+                                aria-pressed={inTrade}
+                                className="flex min-w-0 flex-1 items-baseline gap-2 py-2 text-left"
+                                title={inTrade ? "Remove from trade" : "Add to trade"}
+                              >
+                                <span className={cx("truncate text-[13px]", inTrade ? "font-medium text-ink" : "text-ink")}>
+                                  {p.name}
+                                </span>
+                                <span className="shrink-0 text-xs text-ink-ghost">{p.team}</span>
+                              </button>
+                              {inTrade && <span className="label shrink-0 text-accent-text">Trading</span>}
+                              <button
+                                type="button"
+                                onClick={() => removePlayerFromSlot(index)}
+                                className="shrink-0 rounded p-1 text-ink-ghost transition-colors hover:bg-white/[0.06] hover:text-ink"
+                                aria-label={`Remove ${p.name} from roster`}
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </button>
+                            </>
+                          ) : searching ? (
+                            <div className="min-w-0 flex-1 py-1.5">
+                              <PlayerSearch
+                                size="sm"
+                                autoFocus
+                                players={getFilteredPlayersForSlot(index)}
+                                query={slotSearchQuery}
+                                onQueryChange={setSlotSearchQuery}
+                                onSelect={(pl) => addPlayerToSlot(index, pl)}
+                                onCancel={closeSlotSearch}
+                                placeholder={`Search ${slot.eligiblePositions.length === 5 ? "any position" : slot.eligiblePositions.join(" / ")}`}
+                              />
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => openSlotSearch(index)}
+                              className="flex flex-1 items-center gap-1.5 py-2 text-left text-xs text-ink-ghost transition-colors hover:text-ink-muted"
+                            >
+                              <Plus className="h-3.5 w-3.5" />
+                              Add player
+                            </button>
+                          )}
 
-          {/* RIGHT: Proposed Trade */}
-          <div className="bg-gray-800/50 rounded-xl border border-gray-700 p-6">
-            <div className="flex items-center justify-between mb-6">
-              <h2 className="text-xl font-semibold text-white">Propose a Trade</h2>
-              <div className="flex items-center gap-2">
-                {tradingAway.length > 0 && receiving.length > 0 && (
+                          {slot.position === "IL" && !searching && (
+                            <button
+                              type="button"
+                              onClick={() => removeIlSpot(index)}
+                              className="shrink-0 rounded px-1.5 py-1 text-2xs text-ink-ghost hover:bg-white/[0.06] hover:text-ink"
+                              aria-label="Remove IL slot"
+                            >
+                              Remove slot
+                            </button>
+                          )}
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+                <div className="border-t border-line p-1.5">
                   <button
                     type="button"
-                    disabled={llmLoading}
-                    onClick={async () => {
-                      setAnalysisRequested(true);
-                      setLlmLoading(true);
-                      setLlmError(null);
-                      setLlmAnalysis(null);
-                      const leagueSettings = getLeagueSettings();
-                      const tradeContext = buildTradeContextForLLM(
-                        tradingAway,
-                        receiving,
-                        rankings,
-                        {
-                          useSavedWeights: true,
-                          rosterSlots: rosterSlots.map((s) => ({
-                            position: s.position,
-                            player: s.player,
-                          })),
-                          leagueSettings,
-                        }
-                      );
-                      try {
-                        const data = await fetchTradeAnalysis(
-                          tradeContext as unknown as Record<string, unknown>
-                        );
-                        if (!isLLMTradeResponse(data)) {
-                          setLlmError("Invalid analysis response from server.");
-                          return;
-                        }
-                        setLlmAnalysis(data);
-                      } catch (e) {
-                        setLlmError(e instanceof Error ? e.message : "Analysis failed");
-                      } finally {
-                        setLlmLoading(false);
-                      }
-                    }}
-                    className="flex items-center gap-2 px-3 py-1.5 bg-orange-500 hover:bg-orange-600 disabled:opacity-60 disabled:pointer-events-none text-white text-sm rounded-lg transition-colors"
+                    onClick={addIlSpot}
+                    className="flex w-full items-center justify-center gap-1.5 rounded py-1.5 text-xs text-ink-faint transition-colors hover:bg-white/[0.04] hover:text-ink"
                   >
-                    <BarChart3 className="w-4 h-4" />
-                    {llmLoading ? "Analyzing…" : "Analyze Trade"}
+                    <Plus className="h-3.5 w-3.5" />
+                    Add IL slot
                   </button>
-                )}
-                {(tradingAway.length > 0 || receiving.length > 0) && (
-                  <button
-                    type="button"
-                    onClick={resetTrade}
-                    className="flex items-center gap-2 px-3 py-1.5 bg-gray-700 hover:bg-gray-600 text-white text-sm rounded-lg transition-colors"
-                  >
-                    <RefreshCw className="w-4 h-4" />
-                    Reset
-                  </button>
-                )}
-              </div>
-            </div>
-
-            <div className="mb-6">
-              <h3 className="text-sm font-semibold text-gray-300 mb-3">Players You&apos;re Trading Away</h3>
-              <div className="space-y-3 min-h-[200px] bg-gray-900/30 rounded-lg p-3 border border-gray-700">
-                {tradingAway.length === 0 ? (
-                  <div className="text-center py-12 text-gray-500">
-                    <p className="text-sm">Click players from your roster to add them here</p>
-                  </div>
-                ) : (
-                  tradingAway.map((player) => (
-                    <PlayerCard
-                      key={player.id}
-                      player={player}
-                      onRemove={() => removeFromTradingAway(player.id)}
-                      showTradeValue
-                    />
-                  ))
-                )}
-              </div>
-            </div>
-
-            <div>
-              <h3 className="text-sm font-semibold text-gray-300 mb-3">Players You&apos;re Receiving</h3>
-              <div className="relative mb-3">
-                <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
-                <input
-                  type="text"
-                  placeholder="Search players..."
-                  value={receiveSearchQuery}
-                  onChange={(e) => setReceiveSearchQuery(e.target.value)}
-                  className="w-full h-9 pl-8 pr-3 bg-gray-900/50 border border-gray-700 rounded-lg text-white text-sm placeholder-gray-500 focus:outline-none focus:border-orange-500"
-                />
-              </div>
-              {receiveSearchQuery.trim() && (
-                <div className="mb-3 max-h-48 overflow-y-auto space-y-1 bg-gray-900/50 rounded-lg p-2 border border-gray-700">
-                  {filteredReceivePlayers.slice(0, 15).map((player) => (
-                    <button
-                      key={player.id}
-                      type="button"
-                      onClick={() => addToReceiving(player)}
-                      className="w-full py-1.5 px-2 hover:bg-gray-800 rounded text-left transition-colors flex items-center gap-2"
-                    >
-                      <span className="text-sm text-white truncate flex-1">{player.name}</span>
-                      <span className="text-xs text-gray-400 shrink-0">{player.team ?? "—"} • {player.position ?? "—"}</span>
-                    </button>
-                  ))}
-                  {filteredReceivePlayers.length === 0 && (
-                    <div className="text-xs text-gray-500 text-center py-3">No players match</div>
-                  )}
                 </div>
-              )}
+              </>
+            )}
+          </section>
 
-              <div className="space-y-3 min-h-[200px] bg-gray-900/30 rounded-lg p-3 border border-gray-700">
-                {receiving.length === 0 ? (
-                  <div className="text-center py-12 text-gray-500">
-                    <p className="text-sm">Search and add players you want to receive</p>
-                  </div>
+          {/* Trade builder */}
+          <section className="panel">
+            <PanelHeader
+              title="Trade"
+              meta={canEvaluate ? `${giving.length} for ${getting.length}` : undefined}
+              actions={
+                (giving.length > 0 || getting.length > 0) && (
+                  <Button variant="ghost" size="sm" onClick={resetTrade}>
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    Reset
+                  </Button>
+                )
+              }
+            />
+
+            <div className="grid grid-cols-1 md:grid-cols-2 md:divide-x md:divide-line">
+              {/* Give */}
+              <div className="flex flex-col md:min-h-[260px]">
+                <div className="flex items-center justify-between px-4 pb-2 pt-3">
+                  <span className="label">You give</span>
+                  <span className="num text-xs text-ink-faint">{giveValue.toFixed(2)}</span>
+                </div>
+                {giving.length === 0 ? (
+                  <EmptyState title="No players selected">
+                    Pick players from your roster on the left.
+                  </EmptyState>
                 ) : (
-                  receiving.map((player) => (
-                    <PlayerCard
-                      key={player.id}
-                      player={player}
-                      onRemove={() => removeFromReceiving(player.id)}
-                      showTradeValue
-                    />
-                  ))
+                  <div className="divide-y divide-line border-y border-line">
+                    {giving.map((player) => (
+                      <PlayerCard key={player.id} player={player} onRemove={() => removeFromTradingAway(player.id)} showTradeValue />
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Get */}
+              <div className="flex flex-col md:min-h-[260px] border-t border-line md:border-t-0">
+                <div className="flex items-center justify-between px-4 pb-2 pt-3">
+                  <span className="label">You get</span>
+                  <span className="num text-xs text-ink-faint">{getValue.toFixed(2)}</span>
+                </div>
+                <div className="px-4 pb-3">
+                  <PlayerSearch
+                    players={filteredReceivePlayers}
+                    query={receiveSearchQuery}
+                    onQueryChange={setReceiveSearchQuery}
+                    onSelect={addToReceiving}
+                    placeholder={rankingsLoading ? "Loading players…" : "Search any player to receive"}
+                    disabled={rankingsLoading}
+                    limit={10}
+                  />
+                </div>
+                {getting.length === 0 ? (
+                  <EmptyState title="Nobody added yet">Search for the players the other manager is offering.</EmptyState>
+                ) : (
+                  <div className="divide-y divide-line border-y border-line">
+                    {getting.map((player) => (
+                      <PlayerCard key={player.id} player={player} onRemove={() => removeFromReceiving(player.id)} showTradeValue />
+                    ))}
+                  </div>
                 )}
               </div>
             </div>
-          </div>
+
+            <TradeBalance give={giveValue} get={getValue} active={canEvaluate} scale={valueSpread} />
+
+            <div className="flex flex-col-reverse items-stretch gap-3 border-t border-line px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+              <p className="text-xs text-ink-faint">
+                {canEvaluate
+                  ? "Evaluation includes category impact and a written verdict."
+                  : "Add at least one player to each side to evaluate."}
+              </p>
+              <Button variant="primary" disabled={!canEvaluate || llmLoading} onClick={() => void runTradeAnalysis()}>
+                {llmLoading && <Spinner className="border-accent-ink/30 border-t-accent-ink" />}
+                {llmLoading ? "Evaluating…" : "Evaluate trade"}
+              </Button>
+            </div>
+          </section>
         </div>
 
         {analysisRequested && (
-          <div ref={tradeSummaryRef}>
+          <div ref={tradeSummaryRef} className="scroll-mt-16">
             <TradeEvaluation
-              tradingAway={tradingAway}
-              receiving={receiving}
+              tradingAway={giving}
+              receiving={getting}
               rankings={rankings}
               rosterSlots={rosterSlots.map((s) => ({ position: s.position, player: s.player }))}
               llmResponse={llmAnalysis}
               llmLoading={llmLoading}
               llmError={llmError}
+              onRetry={() => void runTradeAnalysis()}
             />
           </div>
         )}
+      </Container>
+    </div>
+  );
+}
+
+/** Value balance meter: fills from the center toward whichever side comes out ahead. */
+function TradeBalance({ give, get, active, scale }: { give: number; get: number; active: boolean; scale: number }) {
+  const delta = get - give;
+  // Judged against the spread of player values (values can be negative, so ratios mislead):
+  // under a quarter of a standard deviation reads as even; two deviations fills the bar.
+  const unit = scale > 0 ? scale : 1;
+  const fair = !active || Math.abs(delta) < 0.25 * unit;
+  const pct = Math.min(1, Math.abs(delta) / (2 * unit)) * 50;
+  const label = !active
+    ? "Balance"
+    : fair
+      ? "Roughly even"
+      : delta > 0
+        ? "You win on value"
+        : "You give up value";
+
+  return (
+    <div className="border-t border-line px-4 py-4">
+      <div className="mb-2 flex items-baseline justify-between">
+        <span className={cx("text-[13px]", !active ? "text-ink-faint" : fair ? "text-even-text" : delta > 0 ? "text-win-text" : "text-loss-text")}>
+          {label}
+        </span>
+        {active && <Delta value={delta} digits={2} className="text-[13px]" />}
+      </div>
+      <div className="relative h-1.5 rounded-full bg-raised">
+        <span className="absolute left-1/2 top-1/2 h-3 w-px -translate-y-1/2 bg-ink-ghost" aria-hidden />
+        {active && pct > 0 && (
+          <span
+            className={cx(
+              "absolute top-0 h-full transition-all duration-300",
+              fair ? "bg-even" : delta > 0 ? "bg-win" : "bg-loss",
+              delta > 0 ? "left-1/2 rounded-r-full" : "right-1/2 rounded-l-full"
+            )}
+            style={{ width: `${Math.max(pct, 1.5)}%` }}
+          />
+        )}
+      </div>
+      <div className="mt-1.5 flex justify-between text-2xs text-ink-ghost">
+        <span>Favors them</span>
+        <span>Favors you</span>
       </div>
     </div>
   );

@@ -7,32 +7,22 @@ import {
   SAMPLE_REJECT_RESPONSE,
   SAMPLE_NEUTRAL_RESPONSE,
 } from "@/lib/llm-response";
-import {
-  Sparkles,
-  ChevronDown,
-  ChevronUp,
-  ExternalLink,
-  AlertCircle,
-  CheckCircle,
-  ThumbsUp,
-  ThumbsDown,
-  Minus,
-} from "lucide-react";
-import { useState } from "react";
+import { Button, Spinner, cx } from "@/components/ui";
 
 export interface TradeAnalysisLLMProps {
   tradingAway: FantasyPlayer[];
   receiving: FantasyPlayer[];
   /** Net trade value (receiving sum minus trading away sum). */
   valueDelta: number;
-  ppgDelta: number;
-  apgDelta: number;
+  ppgDelta?: number;
+  apgDelta?: number;
   /** Parsed API response when analysis succeeded. */
   llmResponse?: LLMTradeResponse | null;
   /** True while the backend is running the model. */
   llmLoading?: boolean;
   /** Set when the API failed or returned invalid JSON. */
   llmError?: string | null;
+  onRetry?: () => void;
 }
 
 function pickMockResponse(valueDelta: number): LLMTradeResponse {
@@ -41,294 +31,141 @@ function pickMockResponse(valueDelta: number): LLMTradeResponse {
   return SAMPLE_NEUTRAL_RESPONSE;
 }
 
+const VERDICT = {
+  accept: { word: "Accept", sub: "This trade improves your team", dot: "bg-win", text: "text-win-text", bar: "bg-win" },
+  reject: { word: "Decline", sub: "You give up more than you get", dot: "bg-loss", text: "text-loss-text", bar: "bg-loss" },
+  neutral: { word: "Your call", sub: "Close enough that fit decides it", dot: "bg-even", text: "text-even-text", bar: "bg-even" },
+} as const;
+
+/** Verdict panel: headline call, confidence, written reasoning. */
 export function TradeAnalysisLLM({
   tradingAway,
   receiving,
   valueDelta,
-  ppgDelta,
-  apgDelta,
   llmResponse = null,
   llmLoading = false,
   llmError = null,
+  onRetry,
 }: TradeAnalysisLLMProps) {
-  const [showDetailedInsights, setShowDetailedInsights] = useState(false);
-
   if (tradingAway.length === 0 || receiving.length === 0) {
     return null;
   }
 
   if (llmLoading) {
     return (
-      <div className="mb-6">
-        <div className="bg-gradient-to-r from-orange-500/20 to-orange-600/20 rounded-xl border border-orange-500/50 p-12">
-          <div className="flex flex-col items-center justify-center">
-            <div className="w-16 h-16 bg-orange-500 rounded-2xl flex items-center justify-center mb-4 animate-pulse">
-              <Sparkles className="w-8 h-8 text-white" />
-            </div>
-            <h3 className="text-xl font-semibold text-white mb-2">Analyzing trade…</h3>
-            <p className="text-gray-400 text-sm text-center max-w-md">
-              Sending your trade context to the model and building structured analysis.
-            </p>
-            <div className="mt-4 flex gap-2">
-              <div className="w-2 h-2 bg-orange-400 rounded-full animate-bounce [animation-delay:0ms]" />
-              <div className="w-2 h-2 bg-orange-400 rounded-full animate-bounce [animation-delay:150ms]" />
-              <div className="w-2 h-2 bg-orange-400 rounded-full animate-bounce [animation-delay:300ms]" />
-            </div>
-          </div>
+      <section className="panel p-5" aria-busy="true">
+        <div className="flex items-center gap-2 text-[13px] text-ink-muted">
+          <Spinner />
+          Writing the analysis…
         </div>
-      </div>
+        <div className="mt-5 space-y-2.5">
+          {[92, 100, 78, 0, 64, 70, 58].map((w, i) =>
+            w === 0 ? (
+              <div key={i} className="h-3" />
+            ) : (
+              <div key={i} className="h-2.5 animate-pulse rounded-sm bg-raised" style={{ width: `${w}%` }} />
+            )
+          )}
+        </div>
+      </section>
     );
   }
 
   if (llmError) {
     return (
-      <div className="mb-6">
-        <div className="bg-red-500/10 rounded-xl border border-red-500/40 p-6 flex gap-4">
-          <AlertCircle className="w-8 h-8 text-red-400 shrink-0 mt-0.5" />
-          <div>
-            <h3 className="text-lg font-semibold text-white mb-1">Analysis unavailable</h3>
-            <p className="text-sm text-gray-300">{llmError}</p>
-            <p className="text-xs text-gray-500 mt-2">
-              Check that the backend is running, <code className="text-gray-400">OPENAI_API_KEY</code> is set,
-              and try again.
-            </p>
-          </div>
-        </div>
-      </div>
+      <section className="panel p-5">
+        <p className="text-[13px] font-medium text-ink">The written analysis didn&apos;t load</p>
+        <p className="mt-1 text-[13px] text-loss-text">{llmError}</p>
+        <p className="mt-2 text-xs text-ink-faint">
+          Check that the API is running and <code className="num text-ink-muted">OPENAI_API_KEY</code> is set. The
+          category impact still works without it.
+        </p>
+        {onRetry && (
+          <Button size="sm" className="mt-4" onClick={onRetry}>
+            Try again
+          </Button>
+        )}
+      </section>
     );
   }
 
   const response: LLMTradeResponse = llmResponse ?? pickMockResponse(valueDelta);
-
-  const getVerdictConfig = (verdict: string) => {
-    switch (verdict) {
-      case "accept":
-        return {
-          icon: ThumbsUp,
-          color: "text-green-400",
-          bgColor: "from-green-500/20 via-green-600/10",
-          borderColor: "border-green-500/30",
-          label: "Recommended: Accept trade",
-        };
-      case "reject":
-        return {
-          icon: ThumbsDown,
-          color: "text-red-400",
-          bgColor: "from-red-500/20 via-red-600/10",
-          borderColor: "border-red-500/30",
-          label: "Not recommended: Reject trade",
-        };
-      default:
-        return {
-          icon: Minus,
-          color: "text-yellow-400",
-          bgColor: "from-yellow-500/20 via-yellow-600/10",
-          borderColor: "border-yellow-500/30",
-          label: "Neutral: Your call",
-        };
-    }
-  };
-
-  const verdictConfig = getVerdictConfig(response.verdict);
-  const VerdictIcon = verdictConfig.icon;
+  const v = VERDICT[response.verdict] ?? VERDICT.neutral;
+  const score = Math.min(100, Math.max(0, response.verdict_score));
 
   return (
-    <div className="mb-8 space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+    <section className="panel overflow-hidden">
+      <div className="flex flex-wrap items-end justify-between gap-4 border-b border-line px-5 py-4">
         <div>
-          <h2 className="text-2xl font-bold text-white">AI trade analysis</h2>
-          <p className="text-sm text-gray-400 mt-1">
-            Structured verdict, pros/cons, and insights from your trade context.
-          </p>
+          <div className="label mb-1.5">Verdict</div>
+          <div className="flex items-center gap-2.5">
+            <span className={cx("h-2 w-2 rounded-full", v.dot)} aria-hidden />
+            <span className={cx("text-[24px] font-semibold leading-none tracking-tight", v.text)}>{v.word}</span>
+          </div>
+          <p className="mt-1.5 text-xs text-ink-faint">{v.sub}</p>
         </div>
-        <button
-          type="button"
-          className="flex items-center justify-center gap-2 px-4 py-2 bg-gray-700 hover:bg-gray-600 text-white text-sm rounded-lg transition-colors opacity-80 cursor-not-allowed"
-          disabled
-          title="Export coming soon"
-        >
-          <ExternalLink className="w-4 h-4" />
-          Export report
-        </button>
-      </div>
-
-      <div
-        className={`bg-gradient-to-br ${verdictConfig.bgColor} to-transparent rounded-xl border-2 ${verdictConfig.borderColor} p-6 sm:p-8 relative overflow-hidden`}
-      >
-        <div
-          className={`absolute -top-24 -right-24 w-64 h-64 bg-gradient-to-br ${verdictConfig.bgColor} rounded-full blur-3xl opacity-60`}
-          aria-hidden
-        />
-
-        <div className="relative">
-          <div className="flex items-start gap-4 mb-6">
-            <div
-              className={`w-12 h-12 rounded-xl flex items-center justify-center shrink-0 ${
-                response.verdict === "accept"
-                  ? "bg-green-500"
-                  : response.verdict === "reject"
-                    ? "bg-red-500"
-                    : "bg-yellow-500"
-              }`}
-            >
-              <VerdictIcon className="w-6 h-6 text-white" />
-            </div>
-            <div className="flex-1 min-w-0">
-              <h3 className={`text-xl sm:text-2xl font-bold ${verdictConfig.color} mb-2`}>
-                {verdictConfig.label}
-              </h3>
-              <div className="flex flex-wrap items-center gap-3 mb-2">
-                <span className="text-sm text-gray-400">Confidence score</span>
-                <div className="flex items-center gap-2">
-                  <div className="w-32 h-2 bg-gray-700 rounded-full overflow-hidden">
-                    <div
-                      className={`h-full transition-all ${
-                        response.verdict_score >= 70
-                          ? "bg-green-500"
-                          : response.verdict_score >= 50
-                            ? "bg-yellow-500"
-                            : "bg-red-500"
-                      }`}
-                      style={{ width: `${Math.min(100, Math.max(0, response.verdict_score))}%` }}
-                    />
-                  </div>
-                  <span
-                    className={`font-semibold tabular-nums ${
-                      response.verdict_score >= 70
-                        ? "text-green-400"
-                        : response.verdict_score >= 50
-                          ? "text-yellow-400"
-                          : "text-red-400"
-                    }`}
-                  >
-                    {response.verdict_score}
-                  </span>
-                </div>
-              </div>
-            </div>
+        <div className="w-40 text-right">
+          <div className="flex items-baseline justify-end gap-1">
+            <span className="num text-[24px] font-medium leading-none text-ink">{score}</span>
+            <span className="num text-xs text-ink-ghost">/100</span>
           </div>
-
-          <div className="bg-gray-900/50 rounded-lg p-5 sm:p-6 backdrop-blur-sm border border-gray-700/50 mb-6">
-            <p className="text-gray-200 leading-relaxed text-base">{response.summary}</p>
+          <div className="mt-2 h-1 overflow-hidden rounded-full bg-raised">
+            <div className={cx("h-full rounded-full", v.bar)} style={{ width: `${score}%` }} />
           </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
-            <div className="bg-gray-900/50 rounded-lg p-5 border border-gray-700">
-              <div className="flex items-center gap-2 mb-3">
-                <CheckCircle className="w-5 h-5 text-green-400 shrink-0" />
-                <h4 className="font-semibold text-white">Pros</h4>
-              </div>
-              <ul className="space-y-2">
-                {response.pros.map((pro, index) => (
-                  <li
-                    key={index}
-                    className="flex items-baseline gap-2.5 text-sm leading-relaxed text-gray-300"
-                  >
-                    <span className="shrink-0 select-none text-green-400" aria-hidden>
-                      +
-                    </span>
-                    <span className="min-w-0 flex-1">{pro}</span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-
-            <div className="bg-gray-900/50 rounded-lg p-5 border border-gray-700">
-              <div className="flex items-center gap-2 mb-3">
-                <AlertCircle className="w-5 h-5 text-red-400 shrink-0" />
-                <h4 className="font-semibold text-white">Cons</h4>
-              </div>
-              <ul className="space-y-2">
-                {response.cons.map((con, index) => (
-                  <li
-                    key={index}
-                    className="flex items-baseline gap-2.5 text-sm leading-relaxed text-gray-300"
-                  >
-                    <span className="shrink-0 select-none text-red-400" aria-hidden>
-                      −
-                    </span>
-                    <span className="min-w-0 flex-1">{con}</span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <div className="bg-gray-900/50 rounded-lg p-4 border border-gray-700">
-              <div className="text-xs text-gray-400 mb-1">Value change (net)</div>
-              <div
-                className={`text-2xl font-bold tabular-nums ${
-                  valueDelta > 0 ? "text-green-400" : valueDelta < 0 ? "text-red-400" : "text-gray-400"
-                }`}
-              >
-                {valueDelta > 0 ? "+" : ""}
-                {valueDelta.toFixed(2)}
-              </div>
-            </div>
-            <div className="bg-gray-900/50 rounded-lg p-4 border border-gray-700">
-              <div className="text-xs text-gray-400 mb-1">PPG impact</div>
-              <div
-                className={`text-2xl font-bold tabular-nums ${
-                  ppgDelta > 0 ? "text-green-400" : ppgDelta < 0 ? "text-red-400" : "text-gray-400"
-                }`}
-              >
-                {ppgDelta > 0 ? "+" : ""}
-                {ppgDelta.toFixed(2)}
-              </div>
-            </div>
-            <div className="bg-gray-900/50 rounded-lg p-4 border border-gray-700">
-              <div className="text-xs text-gray-400 mb-1">APG impact</div>
-              <div
-                className={`text-2xl font-bold tabular-nums ${
-                  apgDelta > 0 ? "text-green-400" : apgDelta < 0 ? "text-red-400" : "text-gray-400"
-                }`}
-              >
-                {apgDelta > 0 ? "+" : ""}
-                {apgDelta.toFixed(2)}
-              </div>
-            </div>
-          </div>
+          <p className="mt-1 text-2xs text-ink-ghost">Confidence</p>
         </div>
       </div>
 
-      <div className="bg-gray-800/50 rounded-lg border border-gray-700">
-        <button
-          type="button"
-          onClick={() => setShowDetailedInsights(!showDetailedInsights)}
-          className="w-full p-4 flex items-center justify-between text-left hover:bg-gray-800/80 transition-colors rounded-lg"
-        >
-          <div className="flex items-center gap-2 flex-wrap">
-            <Sparkles className="w-5 h-5 text-orange-400 shrink-0" />
-            <span className="font-semibold text-white">AI insights</span>
-            <span className="text-sm text-gray-400">({response.insights.length} items)</span>
-          </div>
-          {showDetailedInsights ? (
-            <ChevronUp className="w-5 h-5 text-gray-400 shrink-0" />
-          ) : (
-            <ChevronDown className="w-5 h-5 text-gray-400 shrink-0" />
-          )}
-        </button>
+      <div className="space-y-5 px-5 py-5">
+        <p className="text-[14px] leading-[1.65] text-ink">{response.summary}</p>
 
-        {showDetailedInsights && (
-          <div className="px-4 pb-4 space-y-2">
-            {response.insights.map((insight, index) => (
-              <div
-                key={index}
-                className="flex items-baseline gap-2.5 p-4 rounded-lg bg-blue-500/10 border border-blue-500/30"
-              >
-                <span
-                  className="text-blue-400 shrink-0 text-sm leading-relaxed select-none"
-                  aria-hidden
-                >
-                  •
-                </span>
-                <p className="min-w-0 flex-1 text-sm leading-relaxed text-gray-200">{insight}</p>
-              </div>
-            ))}
+        <div className="grid gap-5 sm:grid-cols-2 sm:gap-6">
+          <ReasonList title="For" items={response.pros} marker="+" tone="text-win-text" />
+          <ReasonList title="Against" items={response.cons} marker="−" tone="text-loss-text" />
+        </div>
+
+        {response.recommendation && (
+          <div className="rounded border border-line bg-canvas px-4 py-3">
+            <div className="label mb-1">Bottom line</div>
+            <p className="text-[13px] leading-relaxed text-ink-muted">{response.recommendation}</p>
+          </div>
+        )}
+
+        {response.insights.length > 0 && (
+          <div>
+            <div className="label mb-2">Notes</div>
+            <ul className="divide-y divide-line border-y border-line">
+              {response.insights.map((insight, i) => (
+                <li key={i} className="py-2 text-[13px] leading-relaxed text-ink-muted">
+                  {insight}
+                </li>
+              ))}
+            </ul>
           </div>
         )}
       </div>
+    </section>
+  );
+}
+
+function ReasonList({ title, items, marker, tone }: { title: string; items: string[]; marker: string; tone: string }) {
+  return (
+    <div>
+      <div className="label mb-2">{title}</div>
+      {items.length === 0 ? (
+        <p className="text-[13px] text-ink-ghost">Nothing notable.</p>
+      ) : (
+        <ul className="space-y-2">
+          {items.map((t, i) => (
+            <li key={i} className="flex gap-2.5 text-[13px] leading-relaxed text-ink-muted">
+              <span className={cx("num shrink-0 select-none", tone)} aria-hidden>
+                {marker}
+              </span>
+              <span className="min-w-0">{t}</span>
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 }

@@ -2,29 +2,74 @@
 @tailwind components;
 @tailwind utilities;
 
-:root {
-  --foreground: #0a0a0a;
-  --background: #fafafa;
+@layer base {
+  :root {
+    color-scheme: dark;
+  }
+
+  html {
+    background: #0b0b0d;
+  }
+
+  body {
+    @apply bg-canvas text-ink font-sans antialiased;
+    font-size: 14px;
+    font-feature-settings: "cv11", "ss01", "ss03";
+  }
+
+  p,
+  li,
+  dd {
+    text-wrap: pretty;
+  }
+
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+  }
+
+  ::selection {
+    background: rgba(242, 107, 29, 0.35);
+  }
+
+  :focus-visible {
+    outline: 2px solid rgba(242, 107, 29, 0.7);
+    outline-offset: 2px;
+  }
+
+  /* Thin, quiet scrollbars for dense panels */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: #33333b transparent;
+  }
 }
 
-body {
-  color: var(--foreground);
-  background: var(--background);
+@layer components {
+  /* Uppercase micro-label used for section and column headers */
+  .label {
+    @apply text-2xs font-medium uppercase tracking-[0.07em] text-ink-faint;
+  }
+
+  .num {
+    @apply font-mono tabular-nums;
+    font-feature-settings: "tnum", "zero" 0;
+  }
+
+  .panel {
+    @apply rounded-md border border-line bg-surface;
+  }
+
+  .input {
+    @apply h-9 w-full rounded border border-line bg-canvas px-3 text-[13px] text-ink placeholder:text-ink-ghost transition-colors hover:border-line-strong focus:border-accent/70 focus:outline-none;
+  }
+
+  .link {
+    @apply text-ink-muted underline decoration-line-strong underline-offset-4 transition-colors hover:text-ink hover:decoration-ink-faint;
+  }
 }
 
-/* Dark app theme for NBA Trade Support */
-.app-dark {
-  --app-bg: #0e1117;
-  --app-card: rgba(31, 41, 55, 0.5);
-  --app-border: #374151;
-}
-
-.app-dark body,
-.min-h-screen.bg-\[\#0E1117\] {
-  background-color: #0e1117;
-}
-
-/* Hide native number input spinners when using themed custom arrows */
+/* Hide native number input spinners when using themed custom steppers */
 .themed-number-input::-webkit-inner-spin-button,
 .themed-number-input::-webkit-outer-spin-button {
   -webkit-appearance: none;
@@ -32,4 +77,9 @@ body {
 }
 .themed-number-input[type="number"] {
   -moz-appearance: textfield;
+}
+
+/* Recharts: kill default focus outline on chart surfaces */
+.recharts-wrapper *:focus {
+  outline: none;
 }

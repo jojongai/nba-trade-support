@@ -1,7 +1,8 @@
 "use client";
 
 import { useState, useRef, useEffect } from "react";
-import { ChevronDown } from "lucide-react";
+import { Check, ChevronDown } from "lucide-react";
+import { cx } from "@/components/ui";
 
 export type ThemedSelectOption = { value: string; label: string };
 
@@ -13,6 +14,7 @@ type ThemedSelectProps = {
   className?: string;
   /** Optional: align dropdown menu (e.g. "right" for RTL or narrow containers) */
   align?: "left" | "right";
+  ariaLabel?: string;
 };
 
 export function ThemedSelect({
@@ -22,12 +24,15 @@ export function ThemedSelect({
   placeholder = "Select…",
   className = "",
   align = "left",
+  ariaLabel,
 }: ThemedSelectProps) {
   const [open, setOpen] = useState(false);
+  const [highlight, setHighlight] = useState(0);
   const ref = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLUListElement>(null);
 
-  const selectedOption = options.find((o) => o.value === value);
-  const displayLabel = selectedOption ? selectedOption.label : placeholder;
+  const selectedIndex = options.findIndex((o) => o.value === value);
+  const selectedOption = selectedIndex >= 0 ? options[selectedIndex] : undefined;
 
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
@@ -37,46 +42,96 @@ export function ThemedSelect({
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
 
+  useEffect(() => {
+    if (open) setHighlight(Math.max(0, selectedIndex));
+  }, [open, selectedIndex]);
+
+  useEffect(() => {
+    if (!open) return;
+    listRef.current?.children[highlight]?.scrollIntoView({ block: "nearest" });
+  }, [highlight, open]);
+
+  const choose = (i: number) => {
+    const opt = options[i];
+    if (!opt) return;
+    onChange(opt.value);
+    setOpen(false);
+  };
+
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === "Escape") {
+      setOpen(false);
+      return;
+    }
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      if (!open) {
+        setOpen(true);
+        return;
+      }
+      const d = e.key === "ArrowDown" ? 1 : -1;
+      setHighlight((h) => (h + d + options.length) % options.length);
+    }
+    if ((e.key === "Enter" || e.key === " ") && open) {
+      e.preventDefault();
+      choose(highlight);
+    }
+  };
+
   return (
-    <div ref={ref} className={`relative ${className}`}>
+    <div ref={ref} className={cx("relative", className)} onKeyDown={onKeyDown}>
       <button
         type="button"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-label={ariaLabel}
         onClick={() => setOpen((o) => !o)}
-        className="w-full h-10 pl-3 pr-9 flex items-center text-sm bg-gray-900/50 border border-gray-700 rounded-lg text-white hover:border-gray-600 focus:outline-none focus:border-orange-500 focus:ring-1 focus:ring-orange-500/50 transition-colors relative"
+        className={cx(
+          "relative flex h-9 w-full items-center rounded border bg-canvas pl-3 pr-8 text-left text-[13px] transition-colors focus:outline-none",
+          open ? "border-accent/70" : "border-line hover:border-line-strong"
+        )}
       >
-        <span className={`truncate ${selectedOption ? "text-white" : "text-gray-500"}`}>
-          {displayLabel}
+        <span className={cx("truncate", selectedOption ? "text-ink" : "text-ink-ghost")}>
+          {selectedOption ? selectedOption.label : placeholder}
         </span>
         <ChevronDown
-          className={`absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400 transition-transform flex-shrink-0 ${open ? "rotate-180" : ""}`}
+          className={cx(
+            "absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-faint transition-transform",
+            open && "rotate-180"
+          )}
           aria-hidden
         />
       </button>
 
       {open && (
         <ul
-          className={`absolute z-50 mt-1 py-1 w-full max-h-60 overflow-auto rounded-lg border border-gray-700 bg-gray-800 shadow-xl ${
+          ref={listRef}
+          role="listbox"
+          className={cx(
+            "absolute z-50 mt-1 max-h-64 min-w-full animate-fade-in overflow-auto rounded border border-line-strong bg-raised p-1 shadow-[0_12px_32px_-8px_rgba(0,0,0,0.6)]",
             align === "right" ? "right-0" : "left-0"
-          }`}
+          )}
         >
-          {options.map((opt) => (
-            <li key={opt.value}>
-              <button
-                type="button"
-                onClick={() => {
-                  onChange(opt.value);
-                  setOpen(false);
-                }}
-                className={`w-full px-3 py-2 text-left text-sm transition-colors ${
-                  opt.value === value
-                    ? "bg-orange-500/20 text-orange-400"
-                    : "text-gray-300 hover:bg-gray-700 hover:text-white"
-                }`}
-              >
-                {opt.label}
-              </button>
-            </li>
-          ))}
+          {options.map((opt, i) => {
+            const selected = opt.value === value;
+            return (
+              <li key={opt.value} role="option" aria-selected={selected}>
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onMouseEnter={() => setHighlight(i)}
+                  onClick={() => choose(i)}
+                  className={cx(
+                    "flex w-full items-center justify-between gap-3 whitespace-nowrap rounded-[4px] px-2 py-1.5 text-left text-[13px]",
+                    i === highlight ? "bg-white/[0.06] text-ink" : "text-ink-muted"
+                  )}
+                >
+                  {opt.label}
+                  {selected && <Check className="h-3.5 w-3.5 text-accent-text" aria-hidden />}
+                </button>
+              </li>
+            );
+          })}
         </ul>
       )}
     </div>

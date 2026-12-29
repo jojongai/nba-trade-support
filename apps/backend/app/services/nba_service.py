@@ -1,9 +1,11 @@
 """
 NBA data service: static teams/players (cached) and career stats (cached or live).
 Uses nba_api.stats.static for teams/players; career stats from PlayerCareerStats per player.
-Career stats are cached in data/career_stats.json after POST /data/refresh-careers (~500 requests).
+Career stats are cached in data/career_stats.json. POST /data/refresh-season pulls the current
+season for every player in one request; POST /data/refresh-careers rebuilds full careers (~500 requests).
 Then GET /players/{id}/career and rankings use the cache; no repeat calls when visiting rankings.
 """
+from datetime import date
 from pathlib import Path
 import json
 import time
@@ -33,6 +35,57 @@ def _save_json(path: Path, data: list) -> None:
     _ensure_data_dir()
     with open(path, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
+
+
+def current_season(today: date | None = None) -> str:
+    """NBA season id for a date, e.g. "2026-27". Seasons tip off in October."""
+    d = today or date.today()
+    start = d.year if d.month >= 10 else d.year - 1
+    return f"{start}-{str(start + 1)[-2:]}"
+
+
+def _rankings_season(all_stats: list[dict]) -> str:
+    """Season used for rankings: the current season if cached, else the latest season in the cache."""
+    seasons = {str(r.get("SEASON_ID")) for r in all_stats if r.get("SEASON_ID")}
+    cur = current_season()
+    if cur in seasons or not seasons:
+        return cur
+    return max(seasons)
+
+
+def refresh_season_stats(season: str | None = None) -> dict:
+    """
+    Pull season totals for every player in one request (LeagueDashPlayerStats) and merge them into
+    data/career_stats.json, replacing any rows for that season. Much faster than refresh-careers
+    (~1 request vs ~500) and includes rookies missing from nba_api's static player list.
+    """
+    from nba_api.stats.endpoints import leaguedashplayerstats  # type: ignore[import-untyped]
+
+    season = season or current_season()
+    resp = leaguedashplayerstats.LeagueDashPlayerStats(
+        season=season, per_mode_detailed="Totals", timeout=60
+    )
+    df = resp.get_data_frames()[0]
+    keep = (
+        "PLAYER_ID", "PLAYER_NAME", "TEAM_ID", "TEAM_ABBREVIATION", "GP", "MIN", "FGM", "FGA",
+        "FG_PCT", "FG3M", "FG3A", "FG3_PCT", "FTM", "FTA", "FT_PCT", "OREB", "DREB", "REB", "AST",
+        "STL", "BLK", "TOV", "PF", "PTS", "DD2", "TD3",
+    )
+    rows: list[dict] = []
+    for rec in df.to_dict(orient="records"):
+        row = {k: rec.get(k) for k in keep if k in rec}
+        row["PLAYER_ID"] = int(row["PLAYER_ID"])
+        row["SEASON_ID"] = season
+        row["LEAGUE_ID"] = "00"
+        row["PLAYER_AGE"] = rec.get("AGE")
+        rows.append(row)
+    if not rows:
+        raise RuntimeError(f"No player stats returned for season {season}")
+
+    existing = _load_json(CAREER_STATS_FILE) or []
+    merged = [r for r in existing if r.get("SEASON_ID") != season] + rows
+    _save_json(CAREER_STATS_FILE, merged)
+    return {"ok": True, "season": season, "players": len(rows), "player_seasons": len(merged)}
 
 
 def _load_positions() -> dict[int, str]:
@@ -97,13 +150,15 @@ def refresh_static_data() -> dict[str, int]:
     return {"teams": len(teams_data), "players": len(players_data)}
 
 
-def refresh_player_positions(season: str = "2024-25") -> dict:
+def refresh_player_positions(season: str | None = None) -> dict:
     """
     Fetch current roster (with POSITION) for every team via CommonTeamRoster (30 requests).
     Saves player_id -> position to data/player_positions.json. Run once or periodically;
     GET /players/rankings then reads from the cache for the Pos column.
     """
     from nba_api.stats.endpoints import commonteamroster  # type: ignore[import-untyped]
+
+    season = season or current_season()
 
     teams = get_teams(use_cache=True)
     id_to_position: dict[int, str] = {}
@@ -189,13 +244,12 @@ def build_career_cache(delay_seconds: float = 0.5) -> dict:
 def get_rankings_from_cache() -> list[dict]:
     """
     Rankings for GET /players/rankings. When career_stats.json exists, returns one row per
-    player for season 2025-26 only, with PPG/RPG/APG/rank and full_name from players.json.
+    player for the current season (latest cached season as a fallback), with PPG/RPG/APG/rank.
     When cache is empty, returns active players from players.json with names only.
     """
-    RANKINGS_SEASON = "2025-26"
     all_stats = get_all_career_stats()
+    RANKINGS_SEASON = _rankings_season(all_stats)
     if all_stats:
-        # Only use 2025-26 season
         season_stats = [r for r in all_stats if r.get("SEASON_ID") == RANKINGS_SEASON]
         if not season_stats:
             # Fallback: no rows for that season, return active players with zeroed stats
@@ -233,7 +287,7 @@ def get_rankings_from_cache() -> list[dict]:
             pid = p.get("id")
             if pid is not None:
                 id_to_name[int(pid)] = p.get("full_name") or ""
-        # One row per player (2025-26 only; aggregate if multiple rows e.g. traded)
+        # One row per player (rankings season only; aggregate if multiple rows e.g. traded)
         by_player: dict[int, list[dict]] = {}
         for r in season_stats:
             pid = int(r.get("PLAYER_ID", 0))
@@ -273,7 +327,7 @@ def get_rankings_from_cache() -> list[dict]:
                     r0["TEAM_ABBREVIATION"] = best.get("TEAM_ABBREVIATION") or ""
             r0["PLAYER_ID"] = pid
             latest.append(r0)
-        # Add active players who have no 2025-26 stats — default all values to 0
+        # Add active players who have no stats this season — default all values to 0
         active_ids = {int(p.get("id")) for p in players if p.get("is_active") is True and p.get("id") is not None}
         have_season = {int(r.get("PLAYER_ID", 0)) for r in latest}
         for pid in active_ids:
@@ -318,7 +372,8 @@ def get_rankings_from_cache() -> list[dict]:
             r.setdefault("RPG", round((r.get("REB") or 0) / gp, 1) if gp else 0)
             r.setdefault("APG", round((r.get("AST") or 0) / gp, 1) if gp else 0)
             r["MPG"] = round((r.get("MIN") or 0) / gp, 1) if gp else 0
-            r["full_name"] = id_to_name.get(int(r.get("PLAYER_ID", 0)), "")
+            # Static list lags behind (rookies); league-dash rows carry their own name.
+            r["full_name"] = id_to_name.get(int(r.get("PLAYER_ID", 0))) or r.get("PLAYER_NAME") or ""
             r["player_id"] = r.get("PLAYER_ID")
             r["team_abbreviation"] = r.get("TEAM_ABBREVIATION") or ""
         id_to_position = _load_positions()

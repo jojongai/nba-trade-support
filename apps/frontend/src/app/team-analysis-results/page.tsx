@@ -3,10 +3,8 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { TeamAnalysisResults } from "@/components/TeamAnalysisResults";
-import {
-  loadTeamAnalysisResultsPayload,
-  type TeamAnalysisResultsPayload,
-} from "@/lib/team-analysis-storage";
+import { Container, Spinner, buttonClass } from "@/components/ui";
+import { loadTeamAnalysisResultsPayload, type TeamAnalysisResultsPayload } from "@/lib/team-analysis-storage";
 
 export default function TeamAnalysisResultsPage() {
   const [payload, setPayload] = useState<TeamAnalysisResultsPayload | null>(null);
@@ -19,30 +17,27 @@ export default function TeamAnalysisResultsPage() {
 
   if (!mounted) {
     return (
-      <div className="min-h-[40vh] flex items-center justify-center text-gray-400 text-sm">
-        Loading…
+      <div className="flex min-h-[40vh] items-center justify-center">
+        <Spinner />
       </div>
     );
   }
 
   if (!payload) {
     return (
-      <div className="max-w-lg mx-auto px-4 py-16 text-center">
-        <h1 className="text-xl font-semibold text-white mb-2">No team analysis yet</h1>
-        <p className="text-gray-400 text-sm mb-6">
-          Run <strong className="text-gray-300">Analyze my Team</strong> →{" "}
-          <strong className="text-gray-300">Continue</strong> on the Trade Analyzer. When the
-          pipeline finishes, you are taken here automatically.
+      <Container className="max-w-xl pt-24">
+        <h1 className="text-[22px] font-semibold tracking-tight text-ink">No analysis yet</h1>
+        <p className="mt-2 text-[13px] leading-relaxed text-ink-muted">
+          Fill your roster in the Trade Analyzer, then choose <span className="text-ink">Analyze my team</span>. You
+          get a percentile for each category against a simulated league, plus specific trade targets. Results open
+          here when it finishes.
         </p>
-        <Link
-          href="/trade-analyzer"
-          className="inline-flex items-center rounded-lg border border-orange-500/60 bg-orange-500/10 px-4 py-2 text-sm font-medium text-orange-300 hover:bg-orange-500/20"
-        >
+        <Link href="/trade-analyzer" className={`${buttonClass("primary")} mt-6`}>
           Go to Trade Analyzer
         </Link>
-      </div>
+      </Container>
     );
   }
 
-  return <TeamAnalysisResults teamAnalysis={payload.teamAnalysis} llm={payload.llm} />;
+  return <TeamAnalysisResults teamAnalysis={payload.teamAnalysis} llm={payload.llm} roster={payload.roster} />;
 }

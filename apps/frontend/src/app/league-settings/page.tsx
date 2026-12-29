@@ -1,16 +1,7 @@
 "use client";
 
-import { useState, useEffect } from "react";
-import {
-  Save,
-  Settings,
-  Trophy,
-  TrendingUp,
-  ChevronDown,
-  ChevronUp,
-  Users,
-  Hash,
-} from "lucide-react";
+import { useState, useEffect, useMemo, type ReactNode } from "react";
+import { Check, ChevronDown } from "lucide-react";
 import {
   getLeagueSettings,
   setLeagueSettings,
@@ -22,6 +13,7 @@ import {
 } from "@/lib/league-settings";
 import { ThemedSelect } from "@/components/ThemedSelect";
 import { ThemedNumberInput } from "@/components/ThemedNumberInput";
+import { Button, Container, PageHeader, Segmented, cx } from "@/components/ui";
 
 const DEFAULT_POINTS_SETTINGS: PointsSettings = {
   points: 1,
@@ -139,14 +131,41 @@ export default function LeagueSettingsPage() {
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [rosterSettings, setRosterSettings] = useState<Record<keyof RosterSettings, number | "">>(DEFAULT_ROSTER_SETTINGS);
   const [teamsInLeague, setTeamsInLeague] = useState<number | "">(12);
-  const [rosterSettingsOpen, setRosterSettingsOpen] = useState(true);
-  const [pointsSettingsOpen, setPointsSettingsOpen] = useState(true);
-  const [categorySettingsOpen, setCategorySettingsOpen] = useState(true);
+  // Dirty tracking: compare the form against a snapshot taken after load and after each save.
+  const snapshot = useMemo(
+    () =>
+      JSON.stringify({
+        leagueName,
+        leagueFormat,
+        pointsSettings,
+        categories,
+        categoryFormat,
+        selectedPreset,
+        rosterSettings,
+        teamsInLeague,
+      }),
+    [leagueName, leagueFormat, pointsSettings, categories, categoryFormat, selectedPreset, rosterSettings, teamsInLeague]
+  );
+  const [savedSnapshot, setSavedSnapshot] = useState<string | null>(null);
+  const [captureToken, setCaptureToken] = useState(0);
+  useEffect(() => {
+    setSavedSnapshot(snapshot);
+    // Only re-capture when a load or save asks for it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [captureToken]);
+  const dirty = savedSnapshot != null && snapshot !== savedSnapshot;
+
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
 
   const showSaveSuccess = () => {
     setSaveSuccess(true);
-    window.scrollTo({ top: 0, behavior: "smooth" });
-    setTimeout(() => setSaveSuccess(false), 3000);
+    setCaptureToken((t) => t + 1);
+    setTimeout(() => setSaveSuccess(false), 2500);
   };
 
   const rosterNum = (v: number | ""): number => (v === "" || v == null ? 0 : Number(v));
@@ -159,6 +178,7 @@ export default function LeagueSettingsPage() {
 
   useEffect(() => {
     const saved = getLeagueSettings();
+    setCaptureToken((t) => t + 1);
     if (!saved) return;
     if (saved.leagueName != null) setLeagueName(saved.leagueName);
     if (saved.leagueFormat) setLeagueFormat(saved.leagueFormat);
@@ -185,39 +205,11 @@ export default function LeagueSettingsPage() {
   }, []);
 
   const handleSave = () => {
-    if (leagueFormat === "points") {
-      const numericPoints: PointsSettings = {};
-      const keysToValidate = Object.keys(DEFAULT_POINTS_SETTINGS);
-      for (const k of keysToValidate) {
-        const v = pointsSettings[k];
-        numericPoints[k] = (v === "" || v == null) ? 0 : Number(v);
-      }
-      const rosterToSave: RosterSettings = {
-        pg: rosterNum(rosterSettings.pg),
-        sg: rosterNum(rosterSettings.sg),
-        sf: rosterNum(rosterSettings.sf),
-        pf: rosterNum(rosterSettings.pf),
-        c: rosterNum(rosterSettings.c),
-        g: rosterNum(rosterSettings.g),
-        f: rosterNum(rosterSettings.f),
-        util: rosterNum(rosterSettings.util),
-        bench: rosterNum(rosterSettings.bench),
-      };
-      const teamsInLeagueToSave = normalizeTeamsInLeague();
-      const settings: LeagueSettings = {
-        leagueName,
-        leagueFormat,
-        teamsInLeague: teamsInLeagueToSave,
-        selectedPreset,
-        pointsSettings: numericPoints,
-        rosterSettings: rosterToSave,
-      };
-      setLeagueSettings(settings);
-      setTeamsInLeague(teamsInLeagueToSave);
-      setPointsSettings(numericPoints);
-      setRosterSettings(rosterToSave);
-      showSaveSuccess();
-      return;
+    // Save both formats' settings so switching formats never discards the other one's data.
+    const numericPoints: PointsSettings = {};
+    for (const k of Object.keys(DEFAULT_POINTS_SETTINGS)) {
+      const v = pointsSettings[k];
+      numericPoints[k] = v === "" || v == null ? 0 : Number(v);
     }
     const rosterToSave: RosterSettings = {
       pg: rosterNum(rosterSettings.pg),
@@ -236,12 +228,14 @@ export default function LeagueSettingsPage() {
       leagueFormat,
       teamsInLeague: teamsInLeagueToSave,
       selectedPreset,
-      categories: categories,
+      pointsSettings: numericPoints,
+      categories,
       categoryFormat,
       rosterSettings: rosterToSave,
     };
     setLeagueSettings(settings);
     setTeamsInLeague(teamsInLeagueToSave);
+    setPointsSettings(numericPoints);
     setRosterSettings(rosterToSave);
     showSaveSuccess();
   };
@@ -261,9 +255,7 @@ export default function LeagueSettingsPage() {
   };
 
   const toggleCategory = (index: number) => {
-    const updated = [...categories];
-    updated[index].enabled = !updated[index].enabled;
-    setCategories(updated);
+    setCategories((prev) => prev.map((c, i) => (i === index ? { ...c, enabled: !c.enabled } : c)));
   };
 
   const handleRosterChange = (position: keyof RosterSettings, value: number | "") => {
@@ -354,472 +346,329 @@ export default function LeagueSettingsPage() {
     },
   ];
 
+  const ROSTER_FIELDS: { key: keyof RosterSettings; code: string; name: string }[] = [
+    { key: "pg", code: "PG", name: "Point guard" },
+    { key: "sg", code: "SG", name: "Shooting guard" },
+    { key: "sf", code: "SF", name: "Small forward" },
+    { key: "pf", code: "PF", name: "Power forward" },
+    { key: "c", code: "C", name: "Center" },
+    { key: "g", code: "G", name: "Guard" },
+    { key: "f", code: "F", name: "Forward" },
+    { key: "util", code: "UTIL", name: "Utility" },
+    { key: "bench", code: "BN", name: "Bench" },
+  ];
+
+  const enabledCategoryCount = categories.filter((c) => c.enabled).length;
+
+  const renderPointsRow = (k: string, label: string) => {
+    const m = label.match(/^(.*?)\s*\(([^)]+)\)$/);
+    const name = m ? m[1] : label;
+    const abbr = m ? m[2] : null;
+    const v = pointsSettings[k];
+    const negative = typeof v === "number" && v < 0;
+    return (
+      <div key={k} className="flex items-center justify-between gap-4 px-4 py-2">
+        <label htmlFor={`pts-${k}`} className="min-w-0 truncate text-[13px] text-ink-muted" title={label}>
+          {abbr && <span className="num mr-2 inline-block w-10 text-2xs text-ink-ghost">{abbr}</span>}
+          {name}
+        </label>
+        <ThemedNumberInput
+          id={`pts-${k}`}
+          className={cx("w-24 shrink-0", negative && "[&_input]:text-loss-text")}
+          value={v === "" || v == null ? "" : v}
+          onChange={(nv) => handlePointsChange(k, nv)}
+          step={0.5}
+          allowEmpty
+        />
+      </div>
+    );
+  };
+
   return (
-    <div className="min-h-screen bg-[#0E1117] py-8">
-      <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8">
-        {saveSuccess && (
-          <div
-            role="alert"
-            className="mb-6 flex items-center justify-between gap-4 rounded-lg border border-green-500/40 bg-green-500/10 px-4 py-3 text-green-300"
+    <div className="pb-32">
+      <Container className="max-w-[960px] pt-8">
+        <PageHeader
+          title="League settings"
+          description="Match these to your fantasy platform. Rankings, trade values and team analysis all use them. Saved in this browser."
+        />
+
+        <div className="divide-y divide-line">
+          <Section title="League" description="Name and size. League size sets how deep the simulated draft goes in team analysis.">
+            <div className="grid gap-4 sm:grid-cols-[1fr_160px]">
+              <Field label="League name" htmlFor="league-name">
+                <input
+                  id="league-name"
+                  className="input"
+                  value={leagueName}
+                  onChange={(e) => setLeagueName(e.target.value)}
+                  placeholder="My Fantasy League"
+                />
+              </Field>
+              <Field label="Teams" htmlFor="teams-in-league" hint="2–36">
+                <ThemedNumberInput
+                  id="teams-in-league"
+                  className="h-9"
+                  value={teamsInLeague === "" || teamsInLeague == null ? "" : teamsInLeague}
+                  onChange={(v) => setTeamsInLeague(v)}
+                  min={2}
+                  max={36}
+                  allowEmpty
+                />
+              </Field>
+            </div>
+          </Section>
+
+          <Section title="Scoring" description="Points leagues add up weighted stats. Category leagues compare each stat separately.">
+            <div className="grid gap-2 sm:grid-cols-2">
+              {(
+                [
+                  { value: "points", title: "Points", body: "Each stat is worth a set number of points" },
+                  { value: "category", title: "Categories", body: "Win or lose each stat, H2H or Roto" },
+                ] as const
+              ).map((opt) => {
+                const active = leagueFormat === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    onClick={() => setLeagueFormat(opt.value)}
+                    className={cx(
+                      "flex items-start gap-3 rounded border px-3.5 py-3 text-left transition-colors",
+                      active ? "border-accent/60 bg-accent-soft" : "border-line bg-canvas hover:border-line-strong"
+                    )}
+                  >
+                    <span
+                      className={cx(
+                        "mt-0.5 flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full border",
+                        active ? "border-accent" : "border-line-strong"
+                      )}
+                    >
+                      {active && <span className="h-1.5 w-1.5 rounded-full bg-accent" />}
+                    </span>
+                    <span>
+                      <span className="block text-[13px] font-medium text-ink">{opt.title}</span>
+                      <span className="mt-0.5 block text-xs text-ink-faint">{opt.body}</span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </Section>
+
+          <Section
+            title="Roster"
+            description="Slots per position. The trade analyzer builds your roster from these."
+            aside={
+              <span className="num text-xs text-ink-faint">
+                {getStartingSpots()} starters · {rosterNum(rosterSettings.bench)} bench · {getTotalRosterSpots()} total
+              </span>
+            }
           >
-            <span className="font-medium">All changes saved.</span>
-            <button
-              type="button"
-              onClick={() => setSaveSuccess(false)}
-              className="text-green-400 hover:text-green-300 focus:outline-none"
-              aria-label="Dismiss"
-            >
-              ×
-            </button>
-          </div>
-        )}
-        <div className="mb-8 text-center">
-          <h1 className="text-3xl font-bold text-white mb-2">
-            League Settings
-          </h1>
-        </div>
-
-        <div className="space-y-6">
-          {/* Basic Settings */}
-          <div className="bg-gray-800/50 rounded-xl border border-gray-700 p-6 text-center">
-            <div className="flex items-center justify-center gap-3 mb-6">
-              <div className="w-10 h-10 bg-orange-500/20 rounded-lg flex items-center justify-center">
-                <Settings className="w-6 h-6 text-orange-400" />
-              </div>
-              <h2 className="text-xl font-semibold text-white">
-                Basic Settings
-              </h2>
-            </div>
-
-            <div className="space-y-4">
-              <div>
-                <label className="block text-sm font-medium text-gray-300 mb-2">
-                  League Format
-                </label>
-                <div className="grid grid-cols-2 gap-3 max-w-lg mx-auto">
-                  <button
-                    type="button"
-                    onClick={() => setLeagueFormat("points")}
-                    className={`px-6 py-4 rounded-lg border transition-all ${
-                      leagueFormat === "points"
-                        ? "bg-orange-500/20 border-orange-500 text-orange-400 shadow-lg shadow-orange-500/20"
-                        : "bg-gray-900/50 border-gray-700 text-gray-400 hover:border-gray-600"
-                    }`}
-                  >
-                    <div className="flex items-center justify-center gap-2 mb-1">
-                      <TrendingUp className="w-5 h-5" />
-                      <span className="font-semibold">Points League</span>
-                    </div>
-                    <p className="text-xs opacity-75">Total points scoring</p>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setLeagueFormat("category")}
-                    className={`px-6 py-4 rounded-lg border transition-all ${
-                      leagueFormat === "category"
-                        ? "bg-orange-500/20 border-orange-500 text-orange-400 shadow-lg shadow-orange-500/20"
-                        : "bg-gray-900/50 border-gray-700 text-gray-400 hover:border-gray-600"
-                    }`}
-                  >
-                    <div className="flex items-center justify-center gap-2 mb-1">
-                      <Trophy className="w-5 h-5" />
-                      <span className="font-semibold">Category League</span>
-                    </div>
-                    <p className="text-xs opacity-75">
-                      Multi-category scoring
-                    </p>
-                  </button>
+            <div className="grid grid-cols-2 gap-px overflow-hidden rounded border border-line bg-line sm:grid-cols-3">
+              {ROSTER_FIELDS.map(({ key, code, name }) => (
+                <div key={key} className="flex items-center justify-between gap-3 bg-surface px-3 py-2.5">
+                  <label htmlFor={`roster-${key}`} className="min-w-0">
+                    <span className="num block text-xs font-medium text-ink">{code}</span>
+                    <span className="block truncate text-2xs text-ink-faint">{name}</span>
+                  </label>
+                  <ThemedNumberInput
+                    id={`roster-${key}`}
+                    className="w-24 shrink-0"
+                    value={rosterSettings[key] === "" || rosterSettings[key] == null ? "" : rosterSettings[key]}
+                    onChange={(v) => handleRosterChange(key, v)}
+                    min={0}
+                    allowEmpty
+                  />
                 </div>
-              </div>
+              ))}
             </div>
-          </div>
+          </Section>
 
-          {/* League size */}
-          <div className="bg-gray-800/50 rounded-xl border border-gray-700 p-6 text-center">
-            <div className="flex items-center justify-center gap-3 mb-4">
-              <div className="w-10 h-10 bg-blue-500/20 rounded-lg flex items-center justify-center">
-                <Hash className="w-6 h-6 text-blue-400" />
-              </div>
-              <h2 className="text-xl font-semibold text-white">League size</h2>
-            </div>
-            <div className="max-w-xs mx-auto">
-              <label className="block text-sm font-medium text-gray-300 mb-2">
-                Number of teams
-              </label>
-              <ThemedNumberInput
-                value={
-                  teamsInLeague === "" || teamsInLeague == null
-                    ? ""
-                    : teamsInLeague
-                }
-                onChange={(v) => setTeamsInLeague(v)}
-                min={2}
-                allowEmpty
-              />
-            </div>
-          </div>
-
-          {/* Roster Settings */}
-          <div className="bg-gray-800/50 rounded-xl border border-gray-700 overflow-hidden">
-            <button
-              type="button"
-              onClick={() => setRosterSettingsOpen((o) => !o)}
-              className="w-full flex items-center justify-between p-6 text-left hover:bg-gray-800/70 transition-colors"
-            >
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 bg-green-500/20 rounded-lg flex items-center justify-center">
-                  <Users className="w-6 h-6 text-green-400" />
-                </div>
-                <h2 className="text-xl font-semibold text-white">
-                  Roster Settings
-                </h2>
-              </div>
-              <div className="flex items-center gap-4">
-                <span className="text-sm text-gray-400">
-                  {getStartingSpots()} starters • {rosterNum(rosterSettings.bench)} bench • {getTotalRosterSpots()} total
-                </span>
-                {rosterSettingsOpen ? (
-                  <ChevronUp className="w-5 h-5 text-gray-400" />
-                ) : (
-                  <ChevronDown className="w-5 h-5 text-gray-400" />
-                )}
-              </div>
-            </button>
-
-            {rosterSettingsOpen && (
-            <div className="px-6 pb-6 pt-0">
-            <p className="text-sm text-gray-400 mb-6">
-              Configure the number of roster spots for each position.
-            </p>
-
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              <div className="bg-gray-900/50 rounded-lg p-4 border border-gray-700">
-                <label className="block text-sm font-medium text-white mb-2">
-                  Point Guard (PG)
-                </label>
-                <ThemedNumberInput
-                  value={rosterSettings.pg === "" || rosterSettings.pg == null ? "" : rosterSettings.pg}
-                  onChange={(v) => handleRosterChange("pg", v)}
-                  min={0}
-                  allowEmpty
-                />
-              </div>
-              <div className="bg-gray-900/50 rounded-lg p-4 border border-gray-700">
-                <label className="block text-sm font-medium text-white mb-2">
-                  Shooting Guard (SG)
-                </label>
-                <ThemedNumberInput
-                  value={rosterSettings.sg === "" || rosterSettings.sg == null ? "" : rosterSettings.sg}
-                  onChange={(v) => handleRosterChange("sg", v)}
-                  min={0}
-                  allowEmpty
-                />
-              </div>
-              <div className="bg-gray-900/50 rounded-lg p-4 border border-gray-700">
-                <label className="block text-sm font-medium text-white mb-2">
-                  Small Forward (SF)
-                </label>
-                <ThemedNumberInput
-                  value={rosterSettings.sf === "" || rosterSettings.sf == null ? "" : rosterSettings.sf}
-                  onChange={(v) => handleRosterChange("sf", v)}
-                  min={0}
-                  allowEmpty
-                />
-              </div>
-              <div className="bg-gray-900/50 rounded-lg p-4 border border-gray-700">
-                <label className="block text-sm font-medium text-white mb-2">
-                  Power Forward (PF)
-                </label>
-                <ThemedNumberInput
-                  value={rosterSettings.pf === "" || rosterSettings.pf == null ? "" : rosterSettings.pf}
-                  onChange={(v) => handleRosterChange("pf", v)}
-                  min={0}
-                  allowEmpty
-                />
-              </div>
-              <div className="bg-gray-900/50 rounded-lg p-4 border border-gray-700">
-                <label className="block text-sm font-medium text-white mb-2">
-                  Center (C)
-                </label>
-                <ThemedNumberInput
-                  value={rosterSettings.c === "" || rosterSettings.c == null ? "" : rosterSettings.c}
-                  onChange={(v) => handleRosterChange("c", v)}
-                  min={0}
-                  allowEmpty
-                />
-              </div>
-              <div className="bg-gray-900/50 rounded-lg p-4 border border-gray-700">
-                <label className="block text-sm font-medium text-white mb-2">
-                  Guard (G)
-                </label>
-                <ThemedNumberInput
-                  value={rosterSettings.g === "" || rosterSettings.g == null ? "" : rosterSettings.g}
-                  onChange={(v) => handleRosterChange("g", v)}
-                  min={0}
-                  allowEmpty
-                />
-              </div>
-              <div className="bg-gray-900/50 rounded-lg p-4 border border-gray-700">
-                <label className="block text-sm font-medium text-white mb-2">
-                  Forward (F)
-                </label>
-                <ThemedNumberInput
-                  value={rosterSettings.f === "" || rosterSettings.f == null ? "" : rosterSettings.f}
-                  onChange={(v) => handleRosterChange("f", v)}
-                  min={0}
-                  allowEmpty
-                />
-              </div>
-              <div className="bg-gray-900/50 rounded-lg p-4 border border-gray-700">
-                <label className="block text-sm font-medium text-white mb-2">
-                  Utility (UTIL)
-                </label>
-                <ThemedNumberInput
-                  value={rosterSettings.util === "" || rosterSettings.util == null ? "" : rosterSettings.util}
-                  onChange={(v) => handleRosterChange("util", v)}
-                  min={0}
-                  allowEmpty
-                />
-              </div>
-              <div className="bg-gray-900/50 rounded-lg p-4 border border-gray-700">
-                <label className="block text-sm font-medium text-white mb-2">
-                  Bench (BE)
-                </label>
-                <ThemedNumberInput
-                  value={rosterSettings.bench === "" || rosterSettings.bench == null ? "" : rosterSettings.bench}
-                  onChange={(v) => handleRosterChange("bench", v)}
-                  min={0}
-                  allowEmpty
-                />
-              </div>
-            </div>
-            </div>
-            )}
-          </div>
-
-          {/* Points League Settings */}
           {leagueFormat === "points" && (
-            <div className="bg-gray-800/50 rounded-xl border border-gray-700 overflow-hidden transition-opacity duration-300">
-              <button
-                type="button"
-                onClick={() => setPointsSettingsOpen((o) => !o)}
-                className="w-full flex items-center justify-between p-6 text-left hover:bg-gray-800/70 transition-colors"
-              >
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 bg-blue-500/20 rounded-lg flex items-center justify-center">
-                    <TrendingUp className="w-6 h-6 text-blue-400" />
-                  </div>
-                  <h2 className="text-xl font-semibold text-white">
-                    Points Settings
-                  </h2>
-                </div>
-                <div className="flex items-center gap-4" onClick={(e) => e.stopPropagation()}>
+            <Section
+              title="Point values"
+              description="Points awarded per stat. Use negative values for stats that cost you, like turnovers."
+              aside={
+                <div className="flex items-center gap-2">
+                  <span className="text-xs text-ink-faint">Preset</span>
                   <ThemedSelect
+                    ariaLabel="Scoring preset"
                     value={selectedPreset}
                     onChange={(v) => handlePresetChange(v as "custom" | "espn" | "yahoo" | "sleeper")}
                     options={[
                       { value: "custom", label: "Custom" },
-                      { value: "espn", label: "ESPN Preset" },
-                      { value: "yahoo", label: "Yahoo Preset" },
-                      { value: "sleeper", label: "Sleeper Preset" },
+                      { value: "espn", label: "ESPN" },
+                      { value: "yahoo", label: "Yahoo" },
+                      { value: "sleeper", label: "Sleeper" },
                     ]}
-                    className="w-40"
+                    align="right"
+                    className="w-32"
                   />
-                  {pointsSettingsOpen ? (
-                    <ChevronUp className="w-5 h-5 text-gray-400 flex-shrink-0" />
-                  ) : (
-                    <ChevronDown className="w-5 h-5 text-gray-400 flex-shrink-0" />
-                  )}
                 </div>
-              </button>
-
-              {pointsSettingsOpen && (
-              <div className="px-6 pb-6 pt-0">
-              <p className="text-sm text-gray-400 mb-6">
-                Configure point values for each statistical category. Negative
-                values penalize certain stats.
-              </p>
-
-              {/* Core Statistics */}
-              <div className="space-y-3 mb-4">
-                <h3 className="text-sm font-semibold text-gray-300 uppercase tracking-wide">
-                  Core Statistics
-                </h3>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {pointsCategories.map(({ key, label, description }) => (
-                    <div
-                      key={key}
-                      className="bg-gray-900/50 rounded-lg p-4 border border-gray-700"
-                    >
-                      <label className="block text-sm font-medium text-white mb-1">
-                        {label}
-                      </label>
-                      <p className="text-xs text-gray-400 mb-2">
-                        {description}
-                      </p>
-                      <ThemedNumberInput
-                        value={pointsSettings[key] === "" || pointsSettings[key] == null ? "" : pointsSettings[key]}
-                        onChange={(v) => handlePointsChange(key, v)}
-                        step={0.5}
-                        allowEmpty
-                      />
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              {/* Advanced Stats Toggle */}
-              <button
-                type="button"
-                onClick={() => setShowAdvancedPoints(!showAdvancedPoints)}
-                className="w-full flex items-center justify-between px-4 py-3 bg-gray-900/50 hover:bg-gray-900/70 border border-gray-700 rounded-lg text-white transition-colors mb-4"
-              >
-                <span className="text-sm font-medium">
-                  Advanced Statistics
-                </span>
-                {showAdvancedPoints ? (
-                  <ChevronUp className="w-5 h-5" />
-                ) : (
-                  <ChevronDown className="w-5 h-5" />
-                )}
-              </button>
-
-              {/* Advanced Stats */}
-              {showAdvancedPoints && (
-                <div className="space-y-3 transition-opacity duration-200">
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    {advancedPointsCategories.map(
-                      ({ key, label, description }) => (
-                        <div
-                          key={key}
-                          className="bg-gray-900/50 rounded-lg p-4 border border-gray-700"
-                        >
-                          <label className="block text-sm font-medium text-white mb-1">
-                            {label}
-                          </label>
-                          <p className="text-xs text-gray-400 mb-2">
-                            {description}
-                          </p>
-                          <ThemedNumberInput
-                            value={pointsSettings[key] === "" || pointsSettings[key] == null ? "" : pointsSettings[key]}
-                            onChange={(v) => handlePointsChange(key, v)}
-                            step={0.5}
-                            allowEmpty
-                          />
-                        </div>
-                      )
-                    )}
-                  </div>
-                </div>
-              )}
-            </div>
-            )}
-            </div>
-          )}
-
-          {/* Category League Settings */}
-          {leagueFormat === "category" && (
-            <div className="bg-gray-800/50 rounded-xl border border-gray-700 overflow-hidden transition-opacity duration-300">
-              <button
-                type="button"
-                onClick={() => setCategorySettingsOpen((o) => !o)}
-                className="w-full flex items-center justify-between p-6 text-left hover:bg-gray-800/70 transition-colors"
-              >
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 bg-purple-500/20 rounded-lg flex items-center justify-center">
-                    <Trophy className="w-6 h-6 text-purple-400" />
-                  </div>
-                  <h2 className="text-xl font-semibold text-white">
-                    Category Selection
-                  </h2>
-                </div>
-                {categorySettingsOpen ? (
-                  <ChevronUp className="w-5 h-5 text-gray-400" />
-                ) : (
-                  <ChevronDown className="w-5 h-5 text-gray-400" />
-                )}
-              </button>
-
-              {categorySettingsOpen && (
-              <div className="px-6 pb-6 pt-0">
-              <p className="text-sm text-gray-400 mb-6">
-                Select which statistical categories count toward your league
-                standings.
-              </p>
-
-              {/* Active Categories */}
-              <div>
-                <h3 className="text-sm font-semibold text-gray-300 uppercase tracking-wide mb-3">
-                  Active Categories (
-                  {categories.filter((c) => c.enabled).length})
-                </h3>
-                <div className="space-y-2">
-                  {categories.map((category, index) => (
-                    <div
-                      key={category.name}
-                      className={`flex items-center justify-between p-4 rounded-lg border transition-all ${
-                        category.enabled
-                          ? "bg-gray-900/50 border-gray-600"
-                          : "bg-gray-900/20 border-gray-700 opacity-50"
-                      }`}
-                    >
-                      <div className="flex items-center gap-3">
-                        <label className="relative inline-flex items-center cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={category.enabled}
-                            onChange={() => toggleCategory(index)}
-                            className="sr-only peer"
-                          />
-                          <div className="w-11 h-6 bg-gray-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-orange-500" />
-                        </label>
-                        <div>
-                          <div className="font-medium text-white">
-                            {category.name}
-                          </div>
-                          {category.inverted && (
-                            <div className="text-xs text-yellow-400 mt-1">
-                              Lower is better
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                      {category.enabled && (
-                        <div className="text-sm text-green-400 flex items-center gap-1">
-                          <div className="w-2 h-2 bg-green-400 rounded-full" />
-                          Active
-                        </div>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              <div className="mt-6 p-4 bg-blue-500/10 border border-blue-500/30 rounded-lg">
-                <p className="text-sm text-blue-300">
-                  <strong>Tip:</strong> Standard 9-category leagues use the
-                  first 9 categories. Enable additional categories for custom
-                  formats.
-                </p>
-              </div>
-              </div>
-              )}
-            </div>
-          )}
-
-          {/* Save Button */}
-          <div className="flex justify-center">
-            <button
-              type="button"
-              onClick={handleSave}
-              className="flex items-center gap-2 px-6 py-3 bg-orange-500 hover:bg-orange-600 text-white font-semibold rounded-lg transition-colors shadow-lg shadow-orange-500/20"
+              }
             >
-              <Save className="w-5 h-5" />
-              Save Settings
-            </button>
-          </div>
+              <div className="overflow-hidden rounded border border-line bg-surface">
+                <div className="grid divide-line md:grid-cols-2 md:divide-x">
+                  {[0, 1].map((col) => (
+                    <div key={col} className="divide-y divide-line">
+                      {pointsCategories
+                        .filter((_, i) => i % 2 === col)
+                        .map(({ key, label }) => renderPointsRow(key, label))}
+                    </div>
+                  ))}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setShowAdvancedPoints(!showAdvancedPoints)}
+                  aria-expanded={showAdvancedPoints}
+                  className="flex w-full items-center justify-between border-t border-line px-4 py-2.5 text-left text-xs text-ink-faint transition-colors hover:bg-white/[0.02] hover:text-ink"
+                >
+                  <span>
+                    {showAdvancedPoints ? "Hide" : "Show"} advanced stats
+                    <span className="num ml-1.5 text-ink-ghost">{advancedPointsCategories.length}</span>
+                  </span>
+                  <ChevronDown className={cx("h-3.5 w-3.5 transition-transform", showAdvancedPoints && "rotate-180")} />
+                </button>
+
+                {showAdvancedPoints && (
+                  <div className="grid border-t border-line md:grid-cols-2 md:divide-x md:divide-line">
+                    {[0, 1].map((col) => (
+                      <div key={col} className="divide-y divide-line">
+                        {advancedPointsCategories
+                          .filter((_, i) => i % 2 === col)
+                          .map(({ key, label }) => renderPointsRow(key, label))}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </Section>
+          )}
+
+          {leagueFormat === "category" && (
+            <Section
+              title="Categories"
+              description="Turn on the stats your league counts. A standard 9-cat league uses everything except double- and triple-doubles."
+              aside={
+                <Segmented
+                  size="sm"
+                  ariaLabel="Category scoring type"
+                  value={categoryFormat}
+                  onChange={setCategoryFormat}
+                  options={[
+                    { value: "h2h", label: "Head-to-head" },
+                    { value: "roto", label: "Roto" },
+                  ]}
+                />
+              }
+            >
+              <div className="mb-2 text-xs text-ink-faint">
+                <span className="num text-ink-muted">{enabledCategoryCount}</span> of {categories.length} active
+              </div>
+              <div className="grid gap-px overflow-hidden rounded border border-line bg-line sm:grid-cols-2">
+                {categories.map((category, index) => (
+                  <label
+                    key={category.name}
+                    className="flex cursor-pointer items-center justify-between gap-3 bg-surface px-3.5 py-2.5 transition-colors hover:bg-raised"
+                  >
+                    <span className="min-w-0">
+                      <span className={cx("block text-[13px]", category.enabled ? "text-ink" : "text-ink-faint")}>
+                        {category.name}
+                      </span>
+                      {category.inverted && <span className="block text-2xs text-ink-ghost">Lower is better</span>}
+                    </span>
+                    <input type="checkbox" checked={category.enabled} onChange={() => toggleCategory(index)} className="peer sr-only" />
+                    <span
+                      aria-hidden
+                      className="relative h-[18px] w-8 shrink-0 rounded-full bg-line-strong transition-colors after:absolute after:left-[2px] after:top-[2px] after:h-[14px] after:w-[14px] after:rounded-full after:bg-ink-muted after:transition-transform peer-checked:bg-accent peer-checked:after:translate-x-[14px] peer-checked:after:bg-white peer-focus-visible:ring-2 peer-focus-visible:ring-accent/60"
+                    />
+                  </label>
+                ))}
+              </div>
+            </Section>
+          )}
         </div>
+      </Container>
+
+      <div className="fixed inset-x-0 bottom-0 z-40 border-t border-line bg-canvas/90 backdrop-blur-md">
+        <Container className="flex h-14 max-w-[960px] items-center justify-between gap-4">
+          <span className="flex items-center gap-2 text-xs" role="status">
+            {saveSuccess ? (
+              <>
+                <Check className="h-3.5 w-3.5 text-win-text" />
+                <span className="text-ink-muted">Settings saved</span>
+              </>
+            ) : dirty ? (
+              <>
+                <span className="h-1.5 w-1.5 rounded-full bg-accent" aria-hidden />
+                <span className="text-ink-muted">Unsaved changes</span>
+              </>
+            ) : (
+              <span className="text-ink-ghost">All changes saved</span>
+            )}
+          </span>
+          <div className="flex items-center gap-2">
+            {dirty && (
+              <Button variant="ghost" onClick={() => window.location.reload()}>
+                Discard
+              </Button>
+            )}
+            <Button variant="primary" onClick={handleSave} disabled={!dirty && !saveSuccess}>
+              Save changes
+            </Button>
+          </div>
+        </Container>
       </div>
+    </div>
+  );
+}
+
+function Section({
+  title,
+  description,
+  aside,
+  children,
+}: {
+  title: string;
+  description: string;
+  aside?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <section className="grid gap-4 py-7 md:grid-cols-[220px_1fr] md:gap-10">
+      <div>
+        <h2 className="text-[13px] font-semibold text-ink">{title}</h2>
+        <p className="mt-1 text-xs leading-relaxed text-ink-faint">{description}</p>
+      </div>
+      <div className="min-w-0">
+        {aside && <div className="mb-3 flex justify-end">{aside}</div>}
+        {children}
+      </div>
+    </section>
+  );
+}
+
+function Field({
+  label,
+  htmlFor,
+  hint,
+  children,
+}: {
+  label: string;
+  htmlFor: string;
+  hint?: string;
+  children: ReactNode;
+}) {
+  return (
+    <div>
+      <label htmlFor={htmlFor} className="mb-1.5 flex items-baseline justify-between text-xs text-ink-muted">
+        {label}
+        {hint && <span className="text-2xs text-ink-ghost">{hint}</span>}
+      </label>
+      {children}
     </div>
   );
 }

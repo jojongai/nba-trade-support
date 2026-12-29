@@ -46,19 +46,30 @@ export type DraftPlayerPayload = {
 };
 
 /** Map rankings row to backend ``proj_*`` fields (season aggregates when present). */
+/** Games every player is projected over, so teams are compared on equal footing. */
+export const PROJECTION_GAMES = 70;
+
+/**
+ * Season projection = per-game rate × {@link PROJECTION_GAMES}. Using raw season-to-date totals
+ * would penalize injured / low-GP players (and make low-volume teams look elite in turnovers).
+ * Players with no games project to zero.
+ */
 export function projectionsFromRankingRow(row: RankingRow): Partial<DraftPlayerPayload> {
+  const gp = row.GP ?? 0;
+  const scale = gp > 0 ? PROJECTION_GAMES / gp : 0;
+  const p = (v: number | undefined) => Math.round((v ?? 0) * scale * 10) / 10;
   return {
-    proj_pts: row.PTS,
-    proj_reb: row.REB,
-    proj_ast: row.AST,
-    proj_threes: row.FG3M,
-    proj_stl: row.STL,
-    proj_blk: row.BLK,
-    proj_tov: row.TOV,
-    proj_fgm: row.FGM,
-    proj_fga: row.FGA,
-    proj_ftm: row.FTM,
-    proj_fta: row.FTA,
+    proj_pts: p(row.PTS),
+    proj_reb: p(row.REB),
+    proj_ast: p(row.AST),
+    proj_threes: p(row.FG3M),
+    proj_stl: p(row.STL),
+    proj_blk: p(row.BLK),
+    proj_tov: p(row.TOV),
+    proj_fgm: p(row.FGM),
+    proj_fga: p(row.FGA),
+    proj_ftm: p(row.FTM),
+    proj_fta: p(row.FTA),
   };
 }
 

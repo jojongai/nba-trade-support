@@ -1,10 +1,12 @@
 "use client";
 
-import { useState, useEffect, useMemo } from "react";
-import { Search, ChevronDown, ChevronUp } from "lucide-react";
-import { fetchRankings, fetchTeams, type RankingRow, type Team } from "@/lib/api";
-import { computeRankingValueScores } from "@/lib/trade-value";
+import { useState, useEffect, useMemo, useRef, type ReactNode } from "react";
+import { Search, ArrowDown, ArrowUp, ChevronLeft, ChevronRight } from "lucide-react";
+import { fetchRankings, fetchTeams, rankingsSeasonLabel, type RankingRow, type Team } from "@/lib/api";
+import { computeRankingValueScores, hasSavedLeagueValueSettings } from "@/lib/trade-value";
+import { nameMatches } from "@/lib/search";
 import { ThemedSelect } from "@/components/ThemedSelect";
+import { Button, Container, PageHeader, Segmented, cx } from "@/components/ui";
 
 export default function PlayerRankingsPage() {
   const [rankings, setRankings] = useState<RankingRow[]>([]);
@@ -16,6 +18,9 @@ export default function PlayerRankingsPage() {
   const [teamFilter, setTeamFilter] = useState<string>("");
   const [currentPage, setCurrentPage] = useState(1);
   const [rankingFormat, setRankingFormat] = useState<"general" | "saved">("general");
+  // Read after mount: league settings live in localStorage.
+  const [hasLeagueValues, setHasLeagueValues] = useState(false);
+  useEffect(() => setHasLeagueValues(hasSavedLeagueValueSettings()), []);
   const [usePerGameStats, setUsePerGameStats] = useState(true);
   const [sortColumn, setSortColumn] = useState<string | null>(null);
   const [sortDirection, setSortDirection] = useState<"asc" | "desc">("desc");
@@ -32,12 +37,11 @@ export default function PlayerRankingsPage() {
   };
 
   const SortArrow = ({ columnId }: { columnId: string }) => {
-    if (sortColumn !== columnId) return null;
-    return sortDirection === "desc" ? (
-      <ChevronDown className="ml-0.5 inline-block h-4 w-4 text-orange-400" aria-hidden />
-    ) : (
-      <ChevronUp className="ml-0.5 inline-block h-4 w-4 text-orange-400" aria-hidden />
-    );
+    const active = sortColumn === columnId || (sortColumn == null && columnId === "value");
+    if (!active) return null;
+    const dir = sortColumn == null ? "desc" : sortDirection;
+    const Icon = dir === "desc" ? ArrowDown : ArrowUp;
+    return <Icon className="h-3 w-3 shrink-0 text-accent-text" aria-hidden />;
   };
 
   useEffect(() => {
@@ -71,10 +75,7 @@ export default function PlayerRankingsPage() {
 
   const filteredRankings = useMemo(() => {
     return rankings.filter((row) => {
-      if (searchQuery.trim()) {
-        const q = searchQuery.trim().toLowerCase();
-        if (!(row.full_name || "").toLowerCase().includes(q)) return false;
-      }
+      if (searchQuery.trim() && !nameMatches(row.full_name || "", searchQuery)) return false;
       if (positionFilter) {
         if ((row.position || "").trim() !== positionFilter) return false;
       }
@@ -112,7 +113,9 @@ export default function PlayerRankingsPage() {
   const sortedValuesByStat = useMemo(() => {
     const out: Record<StatKey | PctKey, number[]> = {} as Record<StatKey | PctKey, number[]>;
     for (const key of STAT_KEYS) {
+      // Players with no games this season would skew every percentile, so they're left out.
       const values = rankings
+        .filter((r) => (r.GP ?? 0) > 0)
         .map((r) => {
           const v = r[key] ?? 0;
           const gp = r.GP || 1;
@@ -122,7 +125,9 @@ export default function PlayerRankingsPage() {
       out[key] = [...values].sort((a, b) => a - b);
     }
     for (const key of ["FG_PCT", "FT_PCT"] as PctKey[]) {
+      const attKey = key === "FG_PCT" ? "FGA" : "FTA";
       const values = rankings
+        .filter((r) => (r[attKey] ?? 0) > 0)
         .map((r) => r[key] as number | undefined)
         .filter((v): v is number => v != null && !Number.isNaN(v));
       out[key] = [...values].sort((a, b) => a - b);
@@ -132,26 +137,30 @@ export default function PlayerRankingsPage() {
 
   const getPercentile = (value: number, sorted: number[], isNegative: boolean): number => {
     if (sorted.length <= 1) return 0.5;
-    const n = sorted.length;
-    const idx = sorted.lastIndexOf(value);
-    const index = idx === -1 ? sorted.findIndex((x) => x >= value) : idx;
-    const i = index === -1 ? n - 1 : index;
-    const p = i / (n - 1);
+    // Mid-rank for ties: share of players below, plus half of those tied.
+    let below = 0;
+    let equal = 0;
+    for (const x of sorted) {
+      if (x < value) below++;
+      else if (x === value) equal++;
+    }
+    const p = (below + equal / 2) / sorted.length;
     return isNegative ? 1 - p : p;
   };
 
+  /** Heat tint on the cell background; text stays neutral so numbers remain readable. */
   const getPercentileColorClass = (percentile: number): string => {
-    if (percentile <= 0.15) return "text-red-500";
-    if (percentile <= 0.30) return "text-red-700";
-    if (percentile >= 0.90) return "text-green-400";
-    if (percentile >= 0.80) return "text-green-700";
-    return "text-gray-400";
+    if (percentile >= 0.95) return "bg-win/[0.14] text-ink";
+    if (percentile >= 0.85) return "bg-win/[0.07] text-ink";
+    if (percentile <= 0.1) return "bg-loss/[0.12] text-ink-muted";
+    if (percentile <= 0.25) return "bg-loss/[0.06] text-ink-muted";
+    return "text-ink-muted";
   };
 
   const getStatCellClass = (row: RankingRow, key: StatKey): string => {
     const value = getStatValue(row, key);
     const sorted = sortedValuesByStat[key];
-    if (!sorted?.length) return "text-gray-400";
+    if (!sorted?.length || !(row.GP && row.GP > 0)) return "text-ink-muted";
     const p = getPercentile(value, sorted, NEGATIVE_STAT.has(key));
     return getPercentileColorClass(p);
   };
@@ -159,7 +168,8 @@ export default function PlayerRankingsPage() {
   const getPctCellClass = (row: RankingRow, key: PctKey): string => {
     const value = Number(row[key]);
     const sorted = sortedValuesByStat[key];
-    if (!sorted?.length || value == null || Number.isNaN(value)) return "text-gray-400";
+    const attempts = key === "FG_PCT" ? row.FGA : row.FTA;
+    if (!sorted?.length || !attempts || Number.isNaN(value)) return "text-ink-muted";
     const p = getPercentile(value, sorted, false);
     return getPercentileColorClass(p);
   };
@@ -245,301 +255,312 @@ export default function PlayerRankingsPage() {
     return rankingsSorted.slice(start, start + PAGE_SIZE);
   }, [rankingsSorted, currentPage]);
 
+  const season = rankingsSeasonLabel(rankings);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    scrollRef.current?.scrollTo({ top: 0 });
+  }, [currentPage]);
+  const filtersActive = Boolean(searchQuery || positionFilter || teamFilter);
+
+  type Col = {
+    id: string;
+    label: string;
+    title: string;
+    align: "left" | "right";
+    width?: string;
+    cell: (row: RankingRow) => { content: ReactNode; className?: string };
+  };
+
+  const statCol = (id: StatKey, label: string, title: string): Col => ({
+    id,
+    label,
+    title: `${title}${usePerGameStats ? " per game" : " (season total)"}`,
+    align: "right",
+    cell: (row) => ({
+      content: displayStat(getStatValue(row, id), usePerGameStats),
+      className: cx("num", getStatCellClass(row, id)),
+    }),
+  });
+
+  const COLUMNS: Col[] = [
+    {
+      id: "team",
+      label: "Team",
+      title: "Team",
+      align: "left",
+      width: "w-14",
+      cell: (row) => ({ content: display(row.team_abbreviation), className: "text-ink-faint" }),
+    },
+    {
+      id: "position",
+      label: "Pos",
+      title: "Position",
+      align: "left",
+      width: "w-14",
+      cell: (row) => ({ content: display(row.position), className: "text-ink-faint" }),
+    },
+    { id: "GP", label: "GP", title: "Games played", align: "right", cell: (row) => ({ content: displayNum(row.GP), className: "num text-ink-faint" }) },
+    { id: "MPG", label: "MIN", title: "Minutes per game", align: "right", cell: (row) => ({ content: row.MPG ? row.MPG.toFixed(1) : "—", className: "num text-ink-faint" }) },
+    {
+      id: "FG_PCT",
+      label: "FG%",
+      title: "Field goal percentage",
+      align: "right",
+      cell: (row) => ({ content: displayPct(row.FG_PCT), className: cx("num", getPctCellClass(row, "FG_PCT")) }),
+    },
+    {
+      id: "FT_PCT",
+      label: "FT%",
+      title: "Free throw percentage",
+      align: "right",
+      cell: (row) => ({ content: displayPct(row.FT_PCT), className: cx("num", getPctCellClass(row, "FT_PCT")) }),
+    },
+    statCol("FG3M", "3PM", "Threes made"),
+    statCol("PTS", "PTS", "Points"),
+    statCol("REB", "REB", "Rebounds"),
+    statCol("AST", "AST", "Assists"),
+    statCol("STL", "STL", "Steals"),
+    statCol("BLK", "BLK", "Blocks"),
+    statCol("TOV", "TOV", "Turnovers (lower is better)"),
+    {
+      id: "value",
+      label: "Value",
+      title: "Trade value score",
+      align: "right",
+      cell: (row) => {
+        const v = getValueScore(row.player_id);
+        return { content: v != null ? v.toFixed(2) : "—", className: "num font-medium text-ink" };
+      },
+    },
+  ];
+
+  const colSpan = COLUMNS.length + 2;
+  const firstIdx = (currentPage - 1) * PAGE_SIZE + 1;
+  const lastIdx = Math.min(currentPage * PAGE_SIZE, rankingsSorted.length);
+
+  const HeaderButton = ({ id, label, title, align }: { id: string; label: string; title: string; align: "left" | "right" }) => (
+    <button
+      type="button"
+      onClick={() => handleSort(id)}
+      title={title}
+      className={cx(
+        "label inline-flex w-full items-center gap-1 transition-colors hover:text-ink",
+        align === "right" ? "justify-end" : "justify-start",
+        (sortColumn === id || (sortColumn == null && id === "value")) && "text-ink"
+      )}
+    >
+      {align === "right" && <SortArrow columnId={id} />}
+      {label}
+      {align === "left" && <SortArrow columnId={id} />}
+    </button>
+  );
+
   return (
-    <div className="min-h-screen bg-[#0E1117] py-8">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="mb-8 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-          <h1 className="text-3xl font-bold text-white">Player Rankings</h1>
-          <div className="flex items-center gap-3">
-            <span className="text-sm text-gray-400">Rankings Based On:</span>
-            <div className="flex items-center gap-2">
-              <button
-              type="button"
-              onClick={() => setRankingFormat("general")}
-              className={`px-4 py-2 rounded-lg border text-sm font-medium transition-colors focus:outline-none focus:ring-2 focus:ring-orange-500 focus:ring-offset-2 focus:ring-offset-[#0E1117] ${
-                rankingFormat === "general"
-                  ? "border-orange-500 bg-orange-500/20 text-orange-400"
-                  : "border-gray-700 bg-gray-800/50 text-gray-400 hover:bg-gray-700/50 hover:text-gray-300"
-              }`}
-            >
-              Categories
-            </button>
-            <button
-              type="button"
-              onClick={() => setRankingFormat("saved")}
-              className={`px-4 py-2 rounded-lg border text-sm font-medium transition-colors focus:outline-none focus:ring-2 focus:ring-orange-500 focus:ring-offset-2 focus:ring-offset-[#0E1117] ${
-                rankingFormat === "saved"
-                  ? "border-orange-500 bg-orange-500/20 text-orange-400"
-                  : "border-gray-700 bg-gray-800/50 text-gray-400 hover:bg-gray-700/50 hover:text-gray-300"
-              }`}
-            >
-              Points (Saved Settings)
-            </button>
+    <Container className="pb-16 pt-8">
+      <PageHeader
+        title="Player Rankings"
+        description={
+          <>
+            {season ? `${season} season. ` : ""}Shaded cells mark the top and bottom of the league in each
+            category. Value combines all categories into one score.
+          </>
+        }
+        actions={
+          <div className="flex items-center gap-2">
+            <span className="text-xs text-ink-faint">Value from</span>
+            <Segmented
+              ariaLabel="Value score basis"
+              value={rankingFormat}
+              onChange={setRankingFormat}
+              options={[
+                { value: "general", label: "Standard 9-cat" },
+                {
+                  value: "saved",
+                  label: "My league",
+                  disabled: !hasLeagueValues,
+                  title: hasLeagueValues ? undefined : "Save your league settings first",
+                },
+              ]}
+            />
           </div>
-          </div>
-        </div>
+        }
+      />
 
-        <div className="bg-gray-800/50 rounded-xl border border-gray-700 p-6 mb-6">
-          <div className="grid grid-cols-1 md:grid-cols-[2fr_1fr_1fr_0.6fr_1fr] w-full gap-3">
-            <div className="relative min-w-0">
-              <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 w-5 h-5 text-gray-400" />
-              <input
-                type="text"
-                placeholder="Search players..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                className="w-full h-10 pl-10 pr-4 bg-gray-900/50 border border-gray-700 rounded-lg text-white placeholder-gray-500 focus:outline-none focus:border-orange-500"
-              />
-            </div>
-            <div className="relative min-w-0">
-              <ThemedSelect
-                value={positionFilter}
-                onChange={setPositionFilter}
-                placeholder="All Positions"
-                options={[
-                  { value: "", label: "All Positions" },
-                  ...positions.map((pos) => ({ value: pos, label: pos })),
-                ]}
-              />
-            </div>
-            <div className="relative min-w-0">
-              <ThemedSelect
-                value={teamFilter}
-                onChange={setTeamFilter}
-                placeholder="All Teams"
-                options={[
-                  { value: "", label: "All Teams" },
-                  ...teams.map((t) => ({ value: t.abbreviation, label: t.full_name })),
-                ]}
-              />
-            </div>
-            <div className="min-w-0">
-              <button
-                type="button"
-                onClick={() => {
-                  setSearchQuery("");
-                  setPositionFilter("");
-                  setTeamFilter("");
-                }}
-                className="w-full h-10 px-3 text-sm rounded-lg border border-gray-700 bg-gray-900/50 text-gray-300 hover:bg-gray-800 hover:text-white hover:border-orange-500 focus:outline-none focus:border-orange-500 transition-colors flex items-center justify-center"
-              >
-                Reset
-              </button>
-            </div>
-            <div className="min-w-0 flex items-center gap-2 h-10">
-              <div className="flex items-center gap-1.5 h-10">
-                <button
-                  type="button"
-                  onClick={() => setUsePerGameStats(false)}
-                  className={`h-10 px-2.5 rounded text-xs font-medium transition-colors focus:outline-none focus:ring-2 focus:ring-orange-500 focus:ring-offset-2 focus:ring-offset-gray-800 flex items-center ${
-                    !usePerGameStats
-                      ? "border border-orange-500 bg-orange-500/20 text-orange-400"
-                      : "border border-gray-700 bg-gray-900/50 text-gray-400 hover:bg-gray-700/50 hover:text-gray-300"
-                  }`}
-                >
-                  Total Stats
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setUsePerGameStats(true)}
-                  className={`h-10 px-2.5 rounded text-xs font-medium transition-colors focus:outline-none focus:ring-2 focus:ring-orange-500 focus:ring-offset-2 focus:ring-offset-gray-800 flex items-center ${
-                    usePerGameStats
-                      ? "border border-orange-500 bg-orange-500/20 text-orange-400"
-                      : "border border-gray-700 bg-gray-900/50 text-gray-400 hover:bg-gray-700/50 hover:text-gray-300"
-                  }`}
-                >
-                  Per Game Stats
-                </button>
-              </div>
-            </div>
-          </div>
-          {(searchQuery || positionFilter || teamFilter) && (
-            <div className="mt-4 text-sm text-gray-400">
-              Showing {filteredRankings.length} of {rankings.length} players
-            </div>
+      <div className="flex flex-wrap items-center gap-2 py-4">
+        <div className="relative w-full sm:w-64">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-ghost" aria-hidden />
+          <input
+            type="text"
+            placeholder="Search players"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            className="input pl-9"
+            aria-label="Search players"
+          />
+        </div>
+        <ThemedSelect
+          className="w-[calc(50%-4px)] sm:w-36"
+          ariaLabel="Filter by position"
+          value={positionFilter}
+          onChange={setPositionFilter}
+          placeholder="All positions"
+          options={[{ value: "", label: "All positions" }, ...positions.map((pos) => ({ value: pos, label: pos }))]}
+        />
+        <ThemedSelect
+          className="w-[calc(50%-4px)] sm:w-48"
+          ariaLabel="Filter by team"
+          value={teamFilter}
+          onChange={setTeamFilter}
+          placeholder="All teams"
+          options={[{ value: "", label: "All teams" }, ...teams.map((t) => ({ value: t.abbreviation, label: t.full_name }))]}
+        />
+        {filtersActive && (
+          <Button
+            variant="ghost"
+            onClick={() => {
+              setSearchQuery("");
+              setPositionFilter("");
+              setTeamFilter("");
+            }}
+          >
+            Clear filters
+          </Button>
+        )}
+        <div className="ml-auto flex items-center gap-3">
+          {!loading && !error && (
+            <span className="num text-xs text-ink-faint">
+              {filtersActive ? `${filteredRankings.length} of ${rankings.length}` : `${rankings.length} players`}
+            </span>
           )}
+          <Segmented
+            size="sm"
+            ariaLabel="Stat mode"
+            value={usePerGameStats ? "pg" : "tot"}
+            onChange={(v) => setUsePerGameStats(v === "pg")}
+            options={[
+              { value: "pg", label: "Per game" },
+              { value: "tot", label: "Totals" },
+            ]}
+          />
         </div>
+      </div>
 
-        <div className="bg-gray-800/50 rounded-xl border border-gray-700 overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full">
-              <thead className="sticky top-0 z-10 bg-gray-900 border-b border-gray-700 shadow-[0_1px_3px_0_rgba(0,0,0,0.3)]">
-                <tr>
-                  <th className="px-3 py-3 text-center text-xs font-semibold text-gray-400 uppercase tracking-wider">
-                    <button type="button" onClick={() => handleSort("rank")} className="inline-flex items-center hover:text-white focus:outline-none focus:ring-2 focus:ring-orange-500 focus:ring-inset rounded">
-                      Rank <SortArrow columnId="rank" />
-                    </button>
+      <div className="panel overflow-hidden">
+        <div ref={scrollRef} className="max-h-[calc(100vh-260px)] min-h-[320px] overflow-auto">
+          <table className="w-full border-separate border-spacing-0 text-[13px]">
+            <thead>
+              <tr>
+                <th className="sticky left-0 top-0 z-30 w-12 border-b border-line bg-surface py-2.5 pl-4 pr-2">
+                  <HeaderButton id="rank" label="#" title="Rank by value" align="left" />
+                </th>
+                <th className="sticky left-12 top-0 z-30 min-w-[200px] border-b border-r border-line bg-surface px-3 py-2.5">
+                  <HeaderButton id="player" label="Player" title="Player name" align="left" />
+                </th>
+                {COLUMNS.map((c) => (
+                  <th
+                    key={c.id}
+                    className={cx("sticky top-0 z-20 border-b border-line bg-surface px-3 py-2.5", c.width, c.id === "value" && "pr-4")}
+                  >
+                    <HeaderButton id={c.id} label={c.label} title={c.title} align={c.align} />
                   </th>
-                  <th className="px-3 py-3 text-left text-xs font-semibold text-gray-400 uppercase tracking-wider">
-                    <button type="button" onClick={() => handleSort("player")} className="inline-flex items-center hover:text-white focus:outline-none focus:ring-2 focus:ring-orange-500 focus:ring-inset rounded">
-                      Player <SortArrow columnId="player" />
-                    </button>
-                  </th>
-                  <th className="px-3 py-3 text-center text-xs font-semibold text-gray-400 uppercase tracking-wider">
-                    <button type="button" onClick={() => handleSort("team")} className="inline-flex items-center justify-center w-full hover:text-white focus:outline-none focus:ring-2 focus:ring-orange-500 focus:ring-inset rounded">
-                      Team <SortArrow columnId="team" />
-                    </button>
-                  </th>
-                  <th className="px-3 py-3 text-center text-xs font-semibold text-gray-400 uppercase tracking-wider">
-                    <button type="button" onClick={() => handleSort("position")} className="inline-flex items-center justify-center w-full hover:text-white focus:outline-none focus:ring-2 focus:ring-orange-500 focus:ring-inset rounded">
-                      Pos <SortArrow columnId="position" />
-                    </button>
-                  </th>
-                  <th className="px-3 py-3 text-center text-xs font-semibold text-gray-400 uppercase tracking-wider">
-                    <button type="button" onClick={() => handleSort("GP")} className="inline-flex items-center justify-center w-full hover:text-white focus:outline-none focus:ring-2 focus:ring-orange-500 focus:ring-inset rounded">
-                      GP <SortArrow columnId="GP" />
-                    </button>
-                  </th>
-                  <th className="px-3 py-3 text-center text-xs font-semibold text-gray-400 uppercase tracking-wider">
-                    <button type="button" onClick={() => handleSort("MPG")} className="inline-flex items-center justify-center w-full hover:text-white focus:outline-none focus:ring-2 focus:ring-orange-500 focus:ring-inset rounded">
-                      MPG <SortArrow columnId="MPG" />
-                    </button>
-                  </th>
-                  <th className="px-3 py-3 text-center text-xs font-semibold text-gray-400 uppercase tracking-wider">
-                    <button type="button" onClick={() => handleSort("FG_PCT")} className="inline-flex items-center justify-center w-full hover:text-white focus:outline-none focus:ring-2 focus:ring-orange-500 focus:ring-inset rounded">
-                      FG% <SortArrow columnId="FG_PCT" />
-                    </button>
-                  </th>
-                  <th className="px-3 py-3 text-center text-xs font-semibold text-gray-400 uppercase tracking-wider">
-                    <button type="button" onClick={() => handleSort("FT_PCT")} className="inline-flex items-center justify-center w-full hover:text-white focus:outline-none focus:ring-2 focus:ring-orange-500 focus:ring-inset rounded">
-                      FT% <SortArrow columnId="FT_PCT" />
-                    </button>
-                  </th>
-                  <th className="px-3 py-3 text-center text-xs font-semibold text-gray-400 uppercase tracking-wider">
-                    <button type="button" onClick={() => handleSort("FG3M")} className="inline-flex items-center justify-center w-full hover:text-white focus:outline-none focus:ring-2 focus:ring-orange-500 focus:ring-inset rounded">
-                      {usePerGameStats ? "3PG" : "3PM"} <SortArrow columnId="FG3M" />
-                    </button>
-                  </th>
-                  <th className="px-3 py-3 text-center text-xs font-semibold text-gray-400 uppercase tracking-wider">
-                    <button type="button" onClick={() => handleSort("PTS")} className="inline-flex items-center justify-center w-full hover:text-white focus:outline-none focus:ring-2 focus:ring-orange-500 focus:ring-inset rounded">
-                      {usePerGameStats ? "PPG" : "PTS"} <SortArrow columnId="PTS" />
-                    </button>
-                  </th>
-                  <th className="px-3 py-3 text-center text-xs font-semibold text-gray-400 uppercase tracking-wider">
-                    <button type="button" onClick={() => handleSort("REB")} className="inline-flex items-center justify-center w-full hover:text-white focus:outline-none focus:ring-2 focus:ring-orange-500 focus:ring-inset rounded">
-                      {usePerGameStats ? "RPG" : "REB"} <SortArrow columnId="REB" />
-                    </button>
-                  </th>
-                  <th className="px-3 py-3 text-center text-xs font-semibold text-gray-400 uppercase tracking-wider">
-                    <button type="button" onClick={() => handleSort("AST")} className="inline-flex items-center justify-center w-full hover:text-white focus:outline-none focus:ring-2 focus:ring-orange-500 focus:ring-inset rounded">
-                      {usePerGameStats ? "APG" : "AST"} <SortArrow columnId="AST" />
-                    </button>
-                  </th>
-                  <th className="px-3 py-3 text-center text-xs font-semibold text-gray-400 uppercase tracking-wider">
-                    <button type="button" onClick={() => handleSort("STL")} className="inline-flex items-center justify-center w-full hover:text-white focus:outline-none focus:ring-2 focus:ring-orange-500 focus:ring-inset rounded">
-                      {usePerGameStats ? "STLPG" : "STL"} <SortArrow columnId="STL" />
-                    </button>
-                  </th>
-                  <th className="px-3 py-3 text-center text-xs font-semibold text-gray-400 uppercase tracking-wider">
-                    <button type="button" onClick={() => handleSort("BLK")} className="inline-flex items-center justify-center w-full hover:text-white focus:outline-none focus:ring-2 focus:ring-orange-500 focus:ring-inset rounded">
-                      {usePerGameStats ? "BLKPG" : "BLK"} <SortArrow columnId="BLK" />
-                    </button>
-                  </th>
-                  <th className="px-3 py-3 text-center text-xs font-semibold text-gray-400 uppercase tracking-wider">
-                    <button type="button" onClick={() => handleSort("TOV")} className="inline-flex items-center justify-center w-full hover:text-white focus:outline-none focus:ring-2 focus:ring-orange-500 focus:ring-inset rounded">
-                      {usePerGameStats ? "TO/PG" : "TO"} <SortArrow columnId="TOV" />
-                    </button>
-                  </th>
-                  <th className="px-3 py-3 text-center text-xs font-semibold text-gray-400 uppercase tracking-wider">
-                    <button type="button" onClick={() => handleSort("value")} className="inline-flex items-center justify-center w-full hover:text-white focus:outline-none focus:ring-2 focus:ring-orange-500 focus:ring-inset rounded">
-                      Value <SortArrow columnId="value" />
-                    </button>
-                  </th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-gray-700">
-                {loading && (
-                  <tr>
-                    <td colSpan={16} className="px-3 py-16 text-center text-gray-500">
-                      Loading…
-                    </td>
-                  </tr>
-                )}
-                {error && (
-                  <tr>
-                    <td colSpan={16} className="px-3 py-16 text-center text-red-400">
-                      {error}
-                    </td>
-                  </tr>
-                )}
-                {!loading && !error && rankings.length === 0 && (
-                  <tr>
-                    <td colSpan={16} className="px-3 py-16 text-center text-gray-500">
-                      No rankings data available.
-                    </td>
-                  </tr>
-                )}
-                {!loading && !error && filteredRankings.length === 0 && rankings.length > 0 && (
-                  <tr>
-                    <td colSpan={16} className="px-3 py-16 text-center text-gray-500">
-                      No players match your filters.
-                    </td>
-                  </tr>
-                )}
-                {!loading && !error && filteredRankings.length > 0 && paginatedRankings.map((row, index) => (
-                  <tr key={row.player_id} className="hover:bg-gray-800/50">
-                    <td className="px-3 py-3 text-center text-gray-300">{rankByPlayerId.get(row.player_id) ?? "—"}</td>
-                    <td className="px-3 py-3 font-medium text-white">{row.full_name}</td>
-                    <td className="px-3 py-3 text-center text-gray-400">{display(row.team_abbreviation)}</td>
-                    <td className="px-3 py-3 text-center text-gray-400">{display(row.position)}</td>
-                    <td className="px-3 py-3 text-center text-gray-400">{displayNum(row.GP)}</td>
-                    <td className="px-3 py-3 text-center text-gray-400">{displayNum(row.MPG)}</td>
-                    <td className={`px-3 py-3 text-center ${getPctCellClass(row, "FG_PCT")}`}>{displayPct(row.FG_PCT)}</td>
-                    <td className={`px-3 py-3 text-center ${getPctCellClass(row, "FT_PCT")}`}>{displayPct(row.FT_PCT)}</td>
-                    <td className={`px-3 py-3 text-center ${getStatCellClass(row, "FG3M")}`}>{displayStat(getStatValue(row, "FG3M"), usePerGameStats)}</td>
-                    <td className={`px-3 py-3 text-center ${getStatCellClass(row, "PTS")}`}>{displayStat(getStatValue(row, "PTS"), usePerGameStats)}</td>
-                    <td className={`px-3 py-3 text-center ${getStatCellClass(row, "REB")}`}>{displayStat(getStatValue(row, "REB"), usePerGameStats)}</td>
-                    <td className={`px-3 py-3 text-center ${getStatCellClass(row, "AST")}`}>{displayStat(getStatValue(row, "AST"), usePerGameStats)}</td>
-                    <td className={`px-3 py-3 text-center ${getStatCellClass(row, "STL")}`}>{displayStat(getStatValue(row, "STL"), usePerGameStats)}</td>
-                    <td className={`px-3 py-3 text-center ${getStatCellClass(row, "BLK")}`}>{displayStat(getStatValue(row, "BLK"), usePerGameStats)}</td>
-                    <td className={`px-3 py-3 text-center ${getStatCellClass(row, "TOV")}`}>{displayStat(getStatValue(row, "TOV"), usePerGameStats)}</td>
-                    <td className="px-3 py-3 text-center text-gray-300">
-                      {(() => {
-                        const v = getValueScore(row.player_id);
-                        return v != null ? v.toFixed(2) : "—";
-                      })()}
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {loading &&
+                Array.from({ length: 14 }).map((_, i) => (
+                  <tr key={i}>
+                    <td colSpan={colSpan} className="border-b border-line px-4 py-[11px]">
+                      <div className="h-3 animate-pulse rounded-sm bg-raised" style={{ width: `${88 - (i % 5) * 9}%` }} />
                     </td>
                   </tr>
                 ))}
-              </tbody>
-            </table>
-          </div>
-          {!loading && !error && filteredRankings.length > PAGE_SIZE && (
-            <div className="flex items-center justify-center gap-4 py-4 border-t border-gray-700 bg-gray-900/30">
-              <button
-                type="button"
-                onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                disabled={currentPage === 1}
-                className="flex items-center gap-1 px-4 py-2 rounded-lg border border-gray-700 bg-gray-800/50 text-gray-300 hover:bg-gray-700 hover:text-white disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-gray-800/50 disabled:hover:text-gray-300 focus:outline-none focus:border-orange-500 transition-colors"
-                aria-label="Previous page"
-              >
-                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
-                </svg>
-                Previous
-              </button>
-              <span className="text-sm text-gray-400">
-                Page {currentPage} of {totalPages}
-                <span className="ml-2 text-gray-500">
-                  ({(currentPage - 1) * PAGE_SIZE + 1}–{Math.min(currentPage * PAGE_SIZE, filteredRankings.length)} of {filteredRankings.length})
-                </span>
-              </span>
-              <button
-                type="button"
-                onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-                disabled={currentPage === totalPages}
-                className="flex items-center gap-1 px-4 py-2 rounded-lg border border-gray-700 bg-gray-800/50 text-gray-300 hover:bg-gray-700 hover:text-white disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-gray-800/50 disabled:hover:text-gray-300 focus:outline-none focus:border-orange-500 transition-colors"
-                aria-label="Next page"
-              >
-                Next
-                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
-                </svg>
-              </button>
-            </div>
-          )}
+              {error && (
+                <tr>
+                  <td colSpan={colSpan} className="px-4 py-16 text-center text-[13px] text-loss-text">
+                    Couldn&apos;t load rankings: {error}
+                  </td>
+                </tr>
+              )}
+              {!loading && !error && rankings.length === 0 && (
+                <tr>
+                  <td colSpan={colSpan} className="px-4 py-16 text-center text-[13px] text-ink-faint">
+                    No rankings data available.
+                  </td>
+                </tr>
+              )}
+              {!loading && !error && filteredRankings.length === 0 && rankings.length > 0 && (
+                <tr>
+                  <td colSpan={colSpan} className="px-4 py-16 text-center text-[13px] text-ink-faint">
+                    No players match these filters.
+                  </td>
+                </tr>
+              )}
+              {!loading &&
+                !error &&
+                paginatedRankings.map((row) => (
+                  <tr key={row.player_id} className="group">
+                    <td className="num sticky left-0 z-10 border-b border-line bg-surface py-2 pl-4 pr-2 text-ink-ghost group-hover:bg-raised">
+                      {rankByPlayerId.get(row.player_id) ?? "—"}
+                    </td>
+                    <td className="sticky left-12 z-10 whitespace-nowrap border-b border-r border-line bg-surface px-3 py-2 font-medium text-ink group-hover:bg-raised">
+                      {row.full_name}
+                    </td>
+                    {COLUMNS.map((c) => {
+                      const { content, className } = c.cell(row);
+                      return (
+                        <td
+                          key={c.id}
+                          className={cx(
+                            "whitespace-nowrap border-b border-line px-3 py-2 group-hover:bg-white/[0.025]",
+                            c.align === "right" ? "text-right" : "text-left",
+                            c.id === "value" && "pr-4",
+                            className
+                          )}
+                        >
+                          {content}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                ))}
+            </tbody>
+          </table>
         </div>
+
+        {!loading && !error && rankingsSorted.length > 0 && (
+          <div className="flex items-center justify-between gap-4 border-t border-line px-4 py-2">
+            <span className="num text-xs text-ink-faint">
+              {firstIdx}–{lastIdx} of {rankingsSorted.length}
+            </span>
+            {totalPages > 1 && (
+              <div className="flex items-center gap-1">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                  disabled={currentPage === 1}
+                  aria-label="Previous page"
+                >
+                  <ChevronLeft className="h-4 w-4" />
+                </Button>
+                <span className="num px-1 text-xs text-ink-muted">
+                  {currentPage} / {totalPages}
+                </span>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                  disabled={currentPage === totalPages}
+                  aria-label="Next page"
+                >
+                  <ChevronRight className="h-4 w-4" />
+                </Button>
+              </div>
+            )}
+          </div>
+        )}
       </div>
-    </div>
+    </Container>
   );
 }

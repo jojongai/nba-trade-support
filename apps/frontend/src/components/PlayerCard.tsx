@@ -1,7 +1,8 @@
 "use client";
 
 import type { FantasyPlayer } from "@/types/players";
-import { X, AlertCircle } from "lucide-react";
+import { X } from "lucide-react";
+import { cx } from "@/components/ui";
 
 interface PlayerCardProps {
   player: FantasyPlayer;
@@ -11,45 +12,49 @@ interface PlayerCardProps {
   onClick?: () => void;
 }
 
-export function PlayerCard({
-  player,
-  onRemove,
-  showTradeValue = false,
-  draggable = false,
-  onClick,
-}: PlayerCardProps) {
-  const getInjuryColor = (status?: string) => {
-    switch (status) {
-      case "out":
-        return "text-red-400 bg-red-500/10";
-      case "questionable":
-        return "text-yellow-400 bg-yellow-500/10";
-      default:
-        return "text-green-400 bg-green-500/10";
-    }
-  };
-
-  const getInjuryLabel = (status?: string) => {
-    switch (status) {
-      case "out":
-        return "OUT";
-      case "questionable":
-        return "Q";
-      default:
-        return "Healthy";
-    }
-  };
-
+/** Compact one-line player row used on both sides of the trade builder. */
+export function PlayerCard({ player, onRemove, showTradeValue = false, draggable = false, onClick }: PlayerCardProps) {
   const vol = player.volatility ?? 0;
+  const meta = [player.team, player.position].filter(Boolean).join(" · ");
+  const hasStats = player.ppg != null || player.rpg != null || player.apg != null;
 
   return (
     <div
-      className={`bg-gray-800/50 rounded-lg p-4 border border-gray-700 hover:border-orange-500/50 transition-all ${
-        draggable ? "cursor-move" : ""
-      } ${onClick ? "cursor-pointer" : ""} group relative`}
+      className={cx(
+        "group flex items-center gap-3 px-3 py-2.5 transition-colors hover:bg-white/[0.02]",
+        onClick && "cursor-pointer",
+        draggable && "cursor-move"
+      )}
       onClick={onClick}
       draggable={draggable}
     >
+      <div className="min-w-0 flex-1">
+        <div className="flex items-baseline gap-2">
+          <span className="truncate text-[13px] font-medium text-ink">{player.name}</span>
+          {player.injuryStatus && player.injuryStatus !== "healthy" && (
+            <span className="text-2xs font-semibold uppercase text-loss-text">
+              {player.injuryStatus === "out" ? "Out" : "GTD"}
+            </span>
+          )}
+          {vol > 30 && <span className="text-2xs font-medium uppercase text-even-text">Volatile</span>}
+        </div>
+        <div className="mt-0.5 flex items-center gap-2 text-xs text-ink-faint">
+          {meta && <span>{meta}</span>}
+          {player.fantasRank != null && <span className="num text-ink-ghost">#{player.fantasRank}</span>}
+          {hasStats && (
+            <span className="num hidden text-ink-ghost sm:inline">
+              {player.ppg ?? "—"}p · {player.rpg ?? "—"}r · {player.apg ?? "—"}a
+            </span>
+          )}
+        </div>
+      </div>
+
+      {showTradeValue && (
+        <span className="num shrink-0 text-[13px] text-ink-muted">
+          {player.tradeValue != null ? player.tradeValue.toFixed(2) : "—"}
+        </span>
+      )}
+
       {onRemove && (
         <button
           type="button"
@@ -57,87 +62,12 @@ export function PlayerCard({
             e.stopPropagation();
             onRemove();
           }}
-          className="absolute top-2 right-2 p-1 rounded-full bg-gray-700 text-gray-400 hover:bg-red-500 hover:text-white opacity-0 group-hover:opacity-100 transition-opacity"
+          className="-mr-1 shrink-0 rounded p-1 text-ink-ghost opacity-60 transition hover:bg-white/[0.06] hover:text-ink group-hover:opacity-100"
+          aria-label={`Remove ${player.name}`}
         >
-          <X className="w-4 h-4" />
+          <X className="h-3.5 w-3.5" />
         </button>
       )}
-
-      <div className="flex items-start gap-3">
-        <div className="flex-1 min-w-0">
-          <div className="flex items-start justify-between gap-2">
-            <div>
-              <h3 className="font-semibold text-white truncate">{player.name}</h3>
-              <div className="flex items-center gap-2 mt-1 flex-wrap">
-                {player.team != null && (
-                  <>
-                    <span className="text-xs text-gray-400">{player.team}</span>
-                    <span className="text-xs text-gray-400">•</span>
-                  </>
-                )}
-                {player.position != null && (
-                  <>
-                    <span className="text-xs text-gray-400">{player.position}</span>
-                    <span className="text-xs text-gray-400">•</span>
-                  </>
-                )}
-                {player.fantasRank != null && (
-                  <span className="text-xs text-orange-400">#{player.fantasRank}</span>
-                )}
-              </div>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-3 mt-2">
-            {player.ppg != null && (
-              <div className="text-xs">
-                <span className="text-gray-400">PPG:</span>
-                <span className="text-white ml-1">{player.ppg}</span>
-              </div>
-            )}
-            {player.rpg != null && (
-              <div className="text-xs">
-                <span className="text-gray-400">REB:</span>
-                <span className="text-white ml-1">{player.rpg}</span>
-              </div>
-            )}
-            {player.apg != null && (
-              <div className="text-xs">
-                <span className="text-gray-400">AST:</span>
-                <span className="text-white ml-1">{player.apg}</span>
-              </div>
-            )}
-            {player.ppg == null && player.rpg == null && player.apg == null && (
-              <span className="text-xs text-gray-500">Stats not available</span>
-            )}
-          </div>
-
-          <div className="flex items-center gap-2 mt-2 flex-wrap">
-            {player.injuryStatus != null && (
-              <span
-                className={`text-xs px-2 py-0.5 rounded-full ${getInjuryColor(
-                  player.injuryStatus
-                )}`}
-              >
-                {getInjuryLabel(player.injuryStatus)}
-              </span>
-            )}
-            {showTradeValue && player.tradeValue != null && (
-              <>
-                <span className="text-xs px-2 py-0.5 rounded-full bg-blue-500/10 text-blue-400">
-                  Value: {player.tradeValue}
-                </span>
-                {vol > 30 && (
-                  <div className="flex items-center gap-1 text-yellow-400">
-                    <AlertCircle className="w-3 h-3" />
-                    <span className="text-xs">High Risk</span>
-                  </div>
-                )}
-              </>
-            )}
-          </div>
-        </div>
-      </div>
     </div>
   );
 }

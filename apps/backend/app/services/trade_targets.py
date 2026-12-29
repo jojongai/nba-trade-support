@@ -313,7 +313,8 @@ def filter_and_rank_candidates(
         if sid in roster_ids:
             continue
         val = float(player_values.get(sid, 0.0))
-        if val < replacement_level_value * 1.05:
+        # Only players clearly better than what's freely available.
+        if val <= replacement_level_value:
             continue
         if not _position_ok(row, allowed_pos):
             continue
@@ -377,13 +378,15 @@ def build_trade_targets_bundle(
         c = cats[k]
         d = float(c.get("delta_vs_median") or 0)
         p = _pct(c)
+        # Shooting percentages are fractions (0.012 = 1.2 points of FG%); keep enough digits.
+        ds = f"{d:+.3f}" if k in ("FG%", "FT%", "FG_PCT", "FT_PCT") else f"{d:+.1f}"
         if p < NEED_PERCENTILE_BELOW + 8:
             weakness_lines.append(
-                f"{k}: ~{d:+.1f} vs synthetic league median team total (percentile {p:.0f})"
+                f"{k}: ~{ds} vs synthetic league median team total (percentile {p:.0f})"
             )
         if p > STRENGTH_PERCENTILE_ABOVE - 8:
             strength_lines.append(
-                f"{k}: ~{d:+.1f} vs synthetic league median team total (percentile {p:.0f})"
+                f"{k}: ~{ds} vs synthetic league median team total (percentile {p:.0f})"
             )
 
     curated = candidates[:TOP_FOR_LLM]

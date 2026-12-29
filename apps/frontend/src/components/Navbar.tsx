@@ -2,99 +2,81 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useEffect, useState } from "react";
+import { getLeagueSettings } from "@/lib/league-settings";
+import { cx } from "@/components/ui";
 
-function IconTrendingUp({ className }: { className?: string }) {
+const LINKS = [
+  { href: "/trade-analyzer", label: "Trade Analyzer" },
+  { href: "/team-analysis-results", label: "Team Analysis" },
+  { href: "/player-rankings", label: "Rankings" },
+  { href: "/league-settings", label: "League" },
+];
+
+export function BrandMark({ className }: { className?: string }) {
   return (
-    <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}>
-      <polyline points="22 7 13.5 15.5 8.5 10.5 2 17" />
-      <polyline points="16 7 22 7 22 13" />
+    <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden>
+      <circle cx="12" cy="12" r="9.25" stroke="currentColor" strokeWidth="1.5" />
+      <path d="M2.75 12h18.5M12 2.75v18.5" stroke="currentColor" strokeWidth="1.5" />
+      <path d="M5.6 5.3c2.3 1.9 3.6 4 3.6 6.7s-1.3 4.8-3.6 6.7M18.4 5.3c-2.3 1.9-3.6 4-3.6 6.7s1.3 4.8 3.6 6.7" stroke="currentColor" strokeWidth="1.5" />
     </svg>
   );
 }
-function IconBarChart3({ className }: { className?: string }) {
-  return (
-    <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}>
-      <path d="M3 3v18h18" />
-      <path d="M18 17V9" />
-      <path d="M13 17V5" />
-      <path d="M8 17v-3" />
-    </svg>
-  );
-}
-function IconSettings({ className }: { className?: string }) {
-  return (
-    <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}>
-      <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
-      <circle cx="12" cy="12" r="3" />
-    </svg>
-  );
-}
+
 export function Navbar() {
   const pathname = usePathname();
+  const [league, setLeague] = useState<{ name: string; meta: string } | null>(null);
 
-  const isActive = (path: string) => pathname === path;
+  // Re-read on navigation so the chip reflects a save on the League page.
+  useEffect(() => {
+    const s = getLeagueSettings();
+    const teams = s?.teamsInLeague ?? 12;
+    const format = s?.leagueFormat === "category" ? (s?.categoryFormat === "roto" ? "Roto" : "H2H Cats") : "Points";
+    setLeague({ name: s?.leagueName?.trim() || "My League", meta: `${teams} teams · ${format}` });
+  }, [pathname]);
 
   return (
-    <nav className="bg-[#0E1117] border-b border-gray-800">
-      <div className="w-full px-4 sm:px-6 lg:px-8">
-        <div className="flex items-center h-16 gap-4">
-          <Link href="/" className="flex items-center gap-2 shrink-0 min-w-0">
-            <div className="w-10 h-10 shrink-0 bg-gradient-to-br from-orange-500 to-orange-600 rounded-lg flex items-center justify-center text-white">
-              <IconTrendingUp className="w-6 h-6" />
-            </div>
-            <span className="text-xl font-bold text-white tracking-tight">NBA Trade Support</span>
-          </Link>
+    <header className="sticky top-0 z-50 border-b border-line bg-canvas/85 backdrop-blur-md">
+      <div className="mx-auto flex h-12 max-w-[1280px] items-center gap-6 px-4 sm:px-6 lg:px-8">
+        <Link href="/" className="flex shrink-0 items-center gap-2 text-ink">
+          <BrandMark className="h-[18px] w-[18px] text-accent" />
+          <span className="text-[13px] font-semibold tracking-tight">
+            Trade Support
+            <span className="ml-1.5 font-normal text-ink-faint">NBA</span>
+          </span>
+        </Link>
 
-          <div className="flex items-center gap-1 ml-auto">
-            <Link
-              href="/trade-analyzer"
-              className={`px-4 py-2 rounded-lg transition-colors ${
-                isActive("/trade-analyzer")
-                  ? "bg-orange-500/20 text-orange-400"
-                  : "text-gray-300 hover:bg-gray-800 hover:text-white"
-              }`}
-            >
-              Trade Analyzer
-            </Link>
-            <Link
-              href="/team-analysis-results"
-              className={`px-4 py-2 rounded-lg transition-colors ${
-                isActive("/team-analysis-results")
-                  ? "bg-orange-500/20 text-orange-400"
-                  : "text-gray-300 hover:bg-gray-800 hover:text-white"
-              }`}
-            >
-              Team analysis
-            </Link>
-            <Link
-              href="/player-rankings"
-              className={`px-4 py-2 rounded-lg transition-colors ${
-                isActive("/player-rankings")
-                  ? "bg-orange-500/20 text-orange-400"
-                  : "text-gray-300 hover:bg-gray-800 hover:text-white"
-              }`}
-            >
-              <div className="flex items-center gap-2">
-                <IconBarChart3 className="w-4 h-4" />
-                Player Rankings
-              </div>
-            </Link>
-            <Link
-              href="/league-settings"
-              className={`px-4 py-2 rounded-lg transition-colors ${
-                isActive("/league-settings")
-                  ? "bg-orange-500/20 text-orange-400"
-                  : "text-gray-300 hover:bg-gray-800 hover:text-white"
-              }`}
-            >
-              <div className="flex items-center gap-2">
-                <IconSettings className="w-4 h-4" />
-                League Settings
-              </div>
-            </Link>
-          </div>
-        </div>
+        <nav className="-mb-px flex h-full min-w-0 items-stretch gap-1 overflow-x-auto">
+          {LINKS.map(({ href, label }) => {
+            const active = pathname === href;
+            return (
+              <Link
+                key={href}
+                href={href}
+                aria-current={active ? "page" : undefined}
+                className={cx(
+                  "flex items-center whitespace-nowrap border-b-2 px-2.5 text-[13px] transition-colors",
+                  active ? "border-accent text-ink" : "border-transparent text-ink-faint hover:text-ink"
+                )}
+              >
+                {label}
+              </Link>
+            );
+          })}
+        </nav>
+
+        {league && (
+          <Link
+            href="/league-settings"
+            className="ml-auto hidden shrink-0 items-center gap-2 rounded border border-line px-2.5 py-1 text-xs transition-colors hover:border-line-strong md:flex"
+            title="Edit league settings"
+          >
+            <span className="h-1.5 w-1.5 rounded-full bg-win" aria-hidden />
+            <span className="max-w-[160px] truncate text-ink-muted">{league.name}</span>
+            <span className="text-ink-ghost">{league.meta}</span>
+          </Link>
+        )}
       </div>
-    </nav>
+    </header>
   );
 }

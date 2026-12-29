@@ -6,9 +6,37 @@ import {
 
 export const TEAM_ANALYSIS_RESULTS_STORAGE_KEY = "nba-trade-support/team-analysis-results";
 
+/** Snapshot of one rostered player at analysis time, so results can cite who drives each category. */
+export type TeamAnalysisRosterEntry = {
+  slot: string;
+  player_id: string;
+  name: string;
+  team?: string;
+  position?: string;
+  gp: number;
+  mpg?: number;
+  value: number;
+  /** Season-to-date totals (what the analysis compares). */
+  totals: {
+    PTS: number;
+    REB: number;
+    AST: number;
+    "3PM": number;
+    STL: number;
+    BLK: number;
+    TOV: number;
+    FGM: number;
+    FGA: number;
+    FTM: number;
+    FTA: number;
+  };
+};
+
 export type TeamAnalysisResultsPayload = {
   teamAnalysis: TeamAnalysisResponse;
   llm: TradeTargetsLLMResponse | null;
+  /** Absent in payloads saved before the roster snapshot existed. */
+  roster?: TeamAnalysisRosterEntry[];
 };
 
 export function saveTeamAnalysisResultsPayload(data: TeamAnalysisResultsPayload): void {
@@ -32,6 +60,7 @@ export function loadTeamAnalysisResultsPayload(): TeamAnalysisResultsPayload | n
     const llmRaw = o.llm ?? null;
     return {
       teamAnalysis: o.teamAnalysis as TeamAnalysisResponse,
+      roster: Array.isArray(o.roster) ? (o.roster as TeamAnalysisRosterEntry[]) : undefined,
       llm:
         llmRaw && typeof llmRaw === "object"
           ? {
